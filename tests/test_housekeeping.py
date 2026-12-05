@@ -66,7 +66,7 @@ def test_relay_script_from_a_source_checkout(monkeypatch, api):
 # every module that reads a file next to its own source, and the package paths it reads: each must be an --add-data of
 # build_exe.py (compiled modules only end up in the .exe). A new reader fails here until both are updated.
 READERS = {"config.py": ["reelwright/static"], "server.py": ["reelwright/relay.py"], "runner.py": ["reelwright/training/worker.py"],
-           "ai.py": [], "desktop.py": [], "mcp_server.py": []}  # site-packages scan / source-checkout paths: nothing bundled
+           "ai.py": [], "desktop.py": [], "mcp_server.py": [], "deps.py": []}  # site-packages scan / source-checkout paths: nothing bundled
 
 
 def test_every_file_read_from_the_package_dir_is_bundled_into_the_exe():

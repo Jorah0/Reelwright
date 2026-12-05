@@ -61,7 +61,7 @@ JOB_LABEL = {"analyze": "Analysis", "import_url": "Import", "find": "AI clip sea
              "virality": "Virality analysis", "train": "Style training", "research": "Platform research", "results": "Post results",
              "ingest_file": "Import from OBS", "track": "Subject tracking", "longform_capture": "Long form", "longform_export": "Long-form render",
              "angle": "Camera angle", "hud_scan": "Screen events", "cleanup": "Space saver", "proxy": "Preview copy",
-             "upload": "Publish"}  # every pipeline.HANDLERS kind (tests/test_housekeeping.py)
+             "upload": "Publish", "deps": "Install"}  # every pipeline.HANDLERS kind (tests/test_housekeeping.py)
 OBS_ACTIONS = ("start_record", "stop_record", "save_replay", "clip_that", "marker")
 
 _state: dict = {"http": None, "port": None, "error": ""}

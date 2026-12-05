@@ -408,8 +408,9 @@ def test_tagger_download_is_pinned_by_sha256(monkeypatch, tmp_path):
         def __init__(self, body):
             self.body = body
 
-        def read(self, n=-1):  # fetch_model reads at most MODEL_MAX + 1
-            return self.body
+        def read(self, n=-1):  # a stream: the body once, then EOF (deps.download reads in chunks)
+            body, self.body = self.body, b""
+            return body
 
         def __enter__(self):
             return self

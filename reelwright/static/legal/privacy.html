@@ -105,6 +105,15 @@ data under its own terms and privacy policy.</p>
       “Detect laughter, screams…” on (Settings → Signals).</td>
     <td>A one-time download of an open-source sound-tagging model (about 27 MB, Apache-2.0), checked against a fixed SHA-256.
       Your audio is analyzed on your computer; nothing is sent.</td></tr>
+  <tr><td><b>Dependency installs and updates</b> (FFmpeg from github.com and its download servers *.githubusercontent.com;
+      yt-dlp from pypi.org and files.pythonhosted.org; the WebView2 runtime from go.microsoft.com and Microsoft's download servers
+      such as msedge.sf.dl.delivery.mp.microsoft.com; Ollama through winget or ollama.com)</td>
+    <td>FFmpeg: only when it is missing or broken on this PC. yt-dlp: when the one in use is over 60 days old (checked at most once
+      a day; switch it off in Settings → Diagnostics), or when you press “Fix it”. WebView2 and Ollama: only when you press “Fix it”.</td>
+    <td>Downloads only: nothing about you or your videos is sent; the servers see your IP address, as with any download. FFmpeg is a
+      pinned LGPL build checked against a fixed SHA-256 (its licence and source details are saved next to it); yt-dlp is the latest
+      pure-Python release, checked against the SHA-256 PyPI publishes; the WebView2 installer must carry a valid Microsoft
+      signature before it runs; Ollama is installed by Windows' own winget, or its download page opens in your browser.</td></tr>
   <tr><td><b>Hugging Face model search</b> (huggingface.co/api/models)</td><td>Only when you search the Hub on the Models page
       (or open a Hub model's details).</td>
     <td>Your search words and filters; public model metadata comes back and is cached on your computer. No account or key is used,

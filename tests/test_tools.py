@@ -129,6 +129,7 @@ def test_privacy_policy_discloses_every_service_the_code_contacts():
                  "raw.githubusercontent.com": "raw.githubusercontent.com"}
     hosts = set(re.findall(r"https?://([a-z0-9.-]+\.[a-z]{2,})", code)) | {k for k in ("googleapiclient", "yt_dlp", "anthropic") if k in code}
     hosts -= {"localhost", "console.anthropic.com", "www.python.org",  # links shown to the user, not data flows
+              "git.ffmpeg.org",  # the FFmpeg licence notice's source-code link (deps.FFMPEG_NOTICE): text, never fetched
               "demo.invalid"}  # demo mode's pretend post links (a reserved name that never resolves: nothing is contacted)
     missing = [h for h in hosts if disclosed.get(h, h) not in policy]
     assert not missing, f"privacy.html doesn't disclose: {missing}"

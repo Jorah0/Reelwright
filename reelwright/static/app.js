@@ -66,7 +66,7 @@ const num = (n) => (n == null ? "—" : Number(n) >= 1e6 ? (n / 1e6).toFixed(1) 
 const PROJECT_STATUS = { importing: ["run", "Importing"], queued: ["info", "Queued"], analyzing: ["run", "Analyzing"], ready: ["ok", "Ready"], failed: ["err", "Failed"] };
 const UPLOAD_STATUS = { held: ["warn", "Held (Autopilot paused)"], waiting_render: ["info", "Rendering first"], scheduled: ["warn", "Waiting to post"], queued: ["info", "Queued"], uploading: ["run", "Uploading"], done: ["ok", "Posted"], failed: ["err", "Failed"], canceled: ["", "Canceled"], needs_auth: ["warn", "Needs connection"] };
 const JOB_STATUS = { queued: ["info", "Queued"], running: ["run", "Running"], done: ["ok", "Done"], failed: ["err", "Failed"], canceled: ["", "Canceled"] };
-const JOB_LABEL = { analyze: "Analyze video", import_url: "Import video", find: "AI clip search", export: "Render clip", upload: "Publish", scan_source: "Scan channel", virality: "Virality analysis", train: "Train style profile", research: "Live platform research", results: "Fetch post results", ingest_file: "Import from OBS", track: "Track subject", cleanup: "Space saver clean-up", proxy: "Preview copy", angle: "Camera angle", hud_scan: "Find screen events", longform_capture: "Capture long form", longform_export: "Render long form" }; // every pipeline.HANDLERS kind (tests/test_housekeeping.py)
+const JOB_LABEL = { analyze: "Analyze video", import_url: "Import video", find: "AI clip search", export: "Render clip", upload: "Publish", scan_source: "Scan channel", virality: "Virality analysis", train: "Train style profile", research: "Live platform research", results: "Fetch post results", ingest_file: "Import from OBS", track: "Track subject", cleanup: "Space saver clean-up", proxy: "Preview copy", angle: "Camera angle", hud_scan: "Find screen events", longform_capture: "Capture long form", longform_export: "Render long form", deps: "Install dependency" }; // every pipeline.HANDLERS kind (tests/test_housekeeping.py)
 const PLATFORM = { youtube: "YouTube", tiktok: "TikTok", instagram: "Instagram" };
 const platTag = (p) => `<span class="plat ${p}">${PLATFORM[p] || esc(p)}</span>`;
 const SIZES = { "9:16": [1080, 1920], "1:1": [1080, 1080], "4:5": [1080, 1350], "16:9": [1920, 1080] };
@@ -666,6 +666,7 @@ async function sideStatus() {
   } catch { /* server restarting */ }
 }
 
+const DEP_LABEL = { ffmpeg: "FFmpeg", ytdlp: "yt-dlp", webview2: "WebView2", ollama: "Ollama", packages: "Python packages" }; // deps.LABELS
 // OBS link states (obs.py _watch): shared by the OBS page and the sidebar status
 const OBS_LINK = { connected: ["ok", "Connected"], connecting: ["run", "Connecting…"], waiting: ["run", "Waiting for OBS to open…"],
   auth: ["err", "Wrong password"], offline: ["err", "Offline"], off: ["", "Paused"] };
@@ -678,6 +679,7 @@ function actLabel(j) { // short, for the indicator: "Analyzing 'Stream 11/24' 42
   if (j.train) return `Training${pct(j.progress)}`;
   return ({ analyze: `Analyzing${name}`, import_url: `Importing${name}`, ingest_file: `Importing${name}`, export: "Rendering a clip",
     upload: `Uploading to ${PLATFORM[j.platform] || "your channel"}`, find: `Finding clips${name}`, track: "Tracking a subject",
+    deps: `Installing ${DEP_LABEL[j.action] || "a dependency"}`,
   }[j.kind] || JOB_LABEL[j.kind] || j.kind) + (j.status === "running" ? pct(j.progress) : " (queued)");
 }
 function activity(jobs, train) {
@@ -5507,7 +5509,8 @@ function Settings() {
         ${Object.entries(UI_KEYS).map(([k, l]) => `<div class="row"><label class="slider grow ui-row"><span>${l}</span><input type="range" data-ui="${k}" min="60" max="200" step="5" value="${Math.round(S.ui[k] * 100)}"><output>${Math.round(S.ui[k] * 100)}%</output></label><button class="btn xs ghost" data-uireset="${k}" title="Back to 100%">Reset</button></div>`).join("")}</div>
       <div class="card stack" style="margin-top:20px"><div class="row wrap"><h2 class="grow" style="margin:0">Diagnostics</h2>
         <button class="btn sm" id="doc">Run checks</button><button class="btn sm" id="docd" title="Also verifies the API key with Anthropic">Deep check</button></div>
-        <div id="docout" class="dim" style="font-size:12.5px">Checks FFmpeg, GPU encoding and transcription, Claude, disk space, the video downloader, the OBS link, publishing and learning.</div></div>
+        <div id="docout" class="dim" style="font-size:12.5px">Checks FFmpeg, GPU encoding and transcription, Claude, disk space, the video downloader, the app window, local AI, the OBS link, publishing and learning. "Fix it" installs what's missing in the background.</div>
+        <label class="row" style="gap:8px"><input type="checkbox" id="ytauto"> <span>Keep the video downloader (yt-dlp) up to date automatically <span class="dim">— when it's over 60 days old; checked at most once a day</span></span></label></div>
       <div class="card stack" style="margin-top:20px"><h2 style="margin:0">Legal</h2>
         <p class="muted" style="margin:0;font-size:13px">Reelwright runs on this computer and has no servers of its own. See exactly what is stored here and what is sent to the services you connect.</p>
         <div class="row wrap"><a class="btn sm" href="/legal/privacy.html" target="_blank">Privacy Policy</a><a class="btn sm" href="/legal/terms.html" target="_blank">Terms of Use</a><a class="btn sm" href="/guide/connect.html" target="_blank">Connection guide (permissions &amp; setup)</a></div></div></div>`;
@@ -5516,8 +5519,27 @@ function Settings() {
       try {
         const res = await api(`/api/doctor${deep ? "?deep=true" : ""}`);
         const P = { ok: ["ok", "OK"], warn: ["warn", "Check"], fail: ["err", "Problem"] };
-        $("#docout").innerHTML = `<table style="width:100%"><tbody>${res.map((r) => `<tr><td style="width:96px">${pill(P, r.status)}</td><td style="width:150px"><b>${esc(r.name)}</b></td><td>${esc(r.detail)}${r.fix ? `<div class="dim" style="font-size:11.5px">→ ${esc(r.fix)}</div>` : ""}</td></tr>`).join("")}</tbody></table>`;
+        $("#docout").innerHTML = `<table style="width:100%"><tbody>${res.map((r) => `<tr><td style="width:96px">${pill(P, r.status)}</td><td style="width:150px"><b>${esc(r.name)}</b></td><td>${esc(r.detail)}${r.fix ? `<div class="dim" style="font-size:11.5px">→ ${esc(r.fix)}</div>` : ""}</td><td style="width:80px">${r.action ? `<button class="btn xs" data-fix="${esc(r.action)}" title="Install or update it in the background (the status indicator shows progress)">Fix it</button>` : ""}</td></tr>`).join("")}</tbody></table>`;
       } catch (e) { $("#docout").textContent = e.message; }
+    };
+    $("#docout").onclick = async (e) => { // "Fix it": a background deps job; when it ends, the checks run again
+      const b = e.target.closest("[data-fix]"); if (!b) return;
+      b.disabled = true; b.textContent = "Working…";
+      try {
+        const job = await api(`/api/deps/${b.dataset.fix}`, { method: "POST" });
+        for (let j = job; j && (j.status === "queued" || j.status === "running");) {
+          await new Promise((r) => setTimeout(r, 2000));
+          j = (await api("/api/jobs")).find((x) => x.id === job.id);
+          if (j && j.status === "done") toast(j.message || "Done.", "ok", 5000);
+          if (j && j.status === "failed") toast(j.error || "Install failed.", "err", 8000);
+        }
+      } catch (err) { toast(err.message, "err"); }
+      if (document.body.contains($("#docout"))) runDoctor(false);
+    };
+    $("#ytauto").checked = S.settings?.auto_update_ytdlp !== false;
+    $("#ytauto").onchange = async (e) => {
+      try { await api("/api/settings", { method: "PUT", body: { auto_update_ytdlp: e.target.checked } }); toast("Saved.", "ok", 1200); }
+      catch (err) { toast(err.message, "err"); }
     };
     const ui = $("#uiscale");
     ui.oninput = (e) => { const t = e.target; if (!t.dataset.ui) return; t.nextElementSibling.textContent = t.value + "%"; applyUi({ ...S.ui, [t.dataset.ui]: t.value / 100 }); saveUi(); };

@@ -13,21 +13,22 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from . import (accounts, ai, assets, config, context, covers, experiments, learn, log, media, metrics, platforms, schedule, store,
-               track, vision)
+from . import (accounts, ai, assets, config, context, covers, deps, experiments, learn, log, media, metrics, platforms, schedule,
+               store, track, vision)
 from . import signals as sig  # markers, chat reactions, viewer clips, audio events (signals.enrich after transcription)
 
 _heavy = queue.Queue()    # GPU/CPU-bound analysis (imports, transcription, angles), one at a time
 _render = queue.Queue()   # renders, long-form exports, preview proxies, subject tracking: beside analysis (parallel_render)
 _ai = queue.Queue()       # Claude + metadata lookups (search, virality, training, channel scans)
 _uploads = queue.Queue()  # network uploads, one at a time
+_installs = queue.Queue()  # dependency installs (deps.py): never behind a long analysis or upload
 _enqueued: set[str] = set()
 _started = False
 REPORTS_KEPT = 200  # virality reports: the Reports page lists the newest 50; a clip's badge links its own (recent) one
 _serial = threading.Lock()  # analysis holds it per job; a render takes it too when it must not run alongside
 QUEUE_OF = {"upload": _uploads, "find": _ai, "virality": _ai, "train": _ai, "research": _ai, "scan_source": _ai, "results": _ai,
-            "cleanup": _ai, "export": _render, "longform_export": _render, "proxy": _render, "track": _render}
-NO_MEDIA = {"results", "train", "research"}  # jobs that never touch project files: they run while the storage folder is away
+            "cleanup": _ai, "export": _render, "longform_export": _render, "proxy": _render, "track": _render, "deps": _installs}
+NO_MEDIA = {"results", "train", "research", "deps"}  # jobs that never touch project files: they run while the storage folder is away
 STORAGE_POLL = 5.0
 
 
@@ -1898,9 +1899,31 @@ def _cleanup(job):
     storage.cleanup(job)
 
 
+INSTALLERS = ("webview2", "ollama")  # deps actions that launch a setup program: never re-run one on their own
+
+
+def _recover_jobs():
+    """After a restart, anything mid-flight runs again (newest first), except an installer the user started."""
+    live = sorted(store.find("job", status="queued") + store.find("job", status="running"), key=lambda j: -j["created"])
+    for j in live:
+        if j.get("kind") == "deps" and j.get("action") in INSTALLERS:
+            store.update("job", j["id"], {"status": "failed", "error": "Interrupted by a restart: run it again from Diagnostics."})
+            continue
+        store.update("job", j["id"], {"status": "queued"})
+        _enqueue(j)
+
+
+def _deps(job):
+    """Install or update a dependency (deps.py): ffmpeg, yt-dlp, WebView2, Ollama, a source checkout's packages."""
+    msg = deps.run_job(job, lambda frac, m=None: _progress(job["id"], frac, m))
+    store.update("job", job["id"], {"message": msg})
+    log.event("deps", msg)
+
+
 HANDLERS = {"import_url": _import_url, "analyze": _analyze, "find": _find_job, "export": _export, "upload": _upload,
             "scan_source": _scan_source, "virality": _virality, "train": _train, "research": _research,
-            "results": _results, "ingest_file": _ingest_file, "track": _track, "cleanup": _cleanup, "proxy": _proxy}
+            "results": _results, "ingest_file": _ingest_file, "track": _track, "cleanup": _cleanup, "proxy": _proxy,
+            "deps": _deps}
 FAIL_HOOKS = {"import_url": _import_failed, "analyze": _analyze_failed, "export": _export_failed, "upload": _upload_failed,
               "scan_source": _scan_failed, "train": _train_failed, "research": _train_failed, "ingest_file": _analyze_failed,
               "track": _track_failed}
@@ -1967,10 +1990,7 @@ def start():
         sweep_temp()
     except OSError:
         log.error("pipeline", "temp sweep failed")
-    live = sorted(store.find("job", status="queued") + store.find("job", status="running"), key=lambda j: -j["created"])
-    for j in live:  # recover after a restart: anything mid-flight runs again (newest first, as before)
-        store.update("job", j["id"], {"status": "queued"})
-        _enqueue(j)
+    _recover_jobs()
     _recover_uploads()
     if not store.get("pref", "feedback_backfill"):  # one-time backfill: ratings/posts made before the feedback memory existed
         for cid, rating, posts in store.fields("clip", "rating", "posts"):  # two fields, not every whole clip
@@ -1978,5 +1998,5 @@ def start():
                 remember(c, "rated" if rating else "published")
         store.put("pref", {"id": "feedback_backfill", "done": True})  # later starts skip the scan
     for target, args in ((_worker, (_heavy, _analysis_gate)), (_worker, (_render, _render_gate)), (_worker, (_ai,)),
-                         (_worker, (_uploads,)), (_scheduler, ())):
+                         (_worker, (_uploads,)), (_worker, (_installs,)), (_scheduler, ())):
         threading.Thread(target=target, args=args, daemon=True).start()

@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, ai, assets, config, doctor, lan, learn, log, media, multicam, obs, pipeline, platforms, providers, schedule, storage, store, usage, vault, youtube
+from . import accounts, ai, assets, config, deps, doctor, lan, learn, log, media, multicam, obs, pipeline, platforms, providers, schedule, storage, store, usage, vault, youtube
 from .config import STATIC, YT_SECRET
 from . import remote  # phone remote: its own opt-in Wi-Fi listener; here only the PC's Settings → Phone remote endpoints
 
@@ -115,7 +115,10 @@ def _start():
     _publish_token()  # before serving: desktop / MCP / update script authenticate with it
     # Each step on its own: one that fails (a damaged job doc, an unplugged storage drive) must not keep the rest, e.g.
     # OBS auto-linking or the phone remote, from starting.
-    for name, step in (("ports", _migrate_ports), ("pipeline", pipeline.start),
+    for name, step in (("ports", _migrate_ports),
+                       ("yt-dlp", deps.activate_ytdlp),  # before any job can import yt_dlp: a downloaded update goes first
+                       ("pipeline", pipeline.start),
+                       ("deps", deps.start),  # background: install a missing ffmpeg, keep yt-dlp current
                        ("storage", storage.start),  # finish a storage-folder move the app was closed in
                        ("obs", obs.start), ("lan", lan.apply),
                        ("remote", remote.apply)):  # the phone remote's listener, when turned on in Settings
@@ -147,7 +150,7 @@ def _404(doc, what="Not found"):
 
 def _app_state() -> dict:
     from . import desktop
-    return {"desktop": desktop.WINDOW is not None, "close_to_taskbar": bool(config.load().get("close_to_taskbar", True)),
+    return {"desktop": desktop.WINDOW is not None or bool(desktop.FALLBACK_URL), "close_to_taskbar": bool(config.load().get("close_to_taskbar", True)),
             "start_on_boot": desktop.start_on_boot(), "boot_command": desktop.boot_command()}
 
 
@@ -195,7 +198,7 @@ def app_open(body: dict):
 @app.post("/api/app/quit")
 def app_quit():
     from . import desktop
-    if desktop.WINDOW is None:
+    if desktop.WINDOW is None and not desktop.FALLBACK_URL:  # the desktop app without WebView2 quits from here too
         raise HTTPException(400, "Reelwright is running in a browser here; close the terminal that started it to quit.")
     threading.Timer(0.3, desktop.quit_app).start()  # answer the page first, then close
     return {"ok": True}
@@ -1964,6 +1967,14 @@ def import_learning(file: UploadFile = File(...)):  # plain def: runs in the thr
 @app.get("/api/doctor")
 def run_doctor(deep: bool = False):
     return doctor.run(deep)
+
+
+@app.post("/api/deps/{action}")
+def install_dep(action: str):
+    """Settings › Diagnostics "Fix it": install or update a dependency as a background job (one per action at a time)."""
+    if action not in deps.ACTIONS:
+        raise HTTPException(404, "Unknown dependency.")
+    return deps.queue_job(action)
 
 
 @app.get("/api/usage")

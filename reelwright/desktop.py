@@ -64,7 +64,9 @@ def pick_port(want: int) -> tuple[int, bool]:
 
 
 WINDOW = None        # the app window, when running as the desktop app (None in browser/dev mode)
+FALLBACK_URL = ""    # no WebView2 runtime: the desktop app's UI is open in the browser at this launch link instead
 _quitting = False    # set by "Quit Reelwright": the next close really exits
+_quit = threading.Event()  # what the browser fallback waits on (Quit in Settings sets it)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
@@ -82,13 +84,30 @@ def show_window() -> None:
     if WINDOW:
         WINDOW.restore()
         WINDOW.show()
+    elif FALLBACK_URL:  # no window to bring back: open the UI in the browser again
+        open_url(FALLBACK_URL)
 
 
 def quit_app() -> None:
     global _quitting
     _quitting = True
+    _quit.set()
     if WINDOW:
         WINDOW.destroy()
+
+
+def _browser_fallback(url: str, serving: bool) -> None:
+    """No usable WebView2 runtime: the UI opens in the default browser (the launch link), and this process keeps serving
+    until Quit (Settings) or sign-out. Settings › Diagnostics offers "Fix it" to install WebView2."""
+    global FALLBACK_URL
+    FALLBACK_URL = url
+    if "--minimized" not in sys.argv:  # started with Windows: wait quietly, a second launch opens it
+        open_url(url)
+        if serving:
+            _alert("Reelwright opened in your web browser because the Microsoft Edge WebView2 runtime (its window) is "
+                   "missing or broken. Settings › Diagnostics › Fix it installs it; then start Reelwright again.", 0x40)
+    if serving:  # the server runs on a daemon thread: stay up for it
+        _quit.wait()
 
 
 _job = None  # the job object handle: kept open for the life of the process (closing it is what kills the children)
@@ -201,10 +220,10 @@ def set_start_on_boot(on: bool) -> None:
     _run_key_set(boot_command() if on else None)
 
 
-def _alert(text: str) -> None:  # windowed .exe: no console, so a failure must be shown, not printed
+def _alert(text: str, icon: int = 0x10) -> None:  # windowed .exe: no console, so a failure must be shown, not printed
     try:
         import ctypes
-        ctypes.windll.user32.MessageBoxW(None, text, "Reelwright", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, text, "Reelwright", icon)
     except Exception:
         pass
 
@@ -213,6 +232,9 @@ def main() -> None:
     if "--mcp" in sys.argv:  # started by Claude Desktop: speak MCP over stdio to the running app; no window, no server
         from .mcp_server import main as mcp_main
         raise SystemExit(mcp_main())
+    from . import deps
+    if msg := deps.ensure_source_requirements():  # from source: pip-installs missing packages (never in the .exe)
+        _alert(msg)
     from .config import DEFAULT_PORT
     want = int(os.environ.get("REELWRIGHT_PORT", DEFAULT_PORT))
     try:
@@ -257,18 +279,25 @@ def main() -> None:
                 break
             time.sleep(0.1)
 
-    import webview
-
-    webview.settings["ALLOW_DOWNLOADS"] = True
-    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     global WINDOW
     from .config import app_token
     url = f"http://127.0.0.1:{port}/?rw_token={app_token().split(',')[0]}"  # this data folder's: swapped for a session cookie
-    WINDOW = webview.create_window("Reelwright", url, width=1480, height=920, min_size=(900, 600),
-                                   background_color="#0B0C10", text_select=True,
-                                   minimized="--minimized" in sys.argv)  # started with Windows: wait in the taskbar
-    WINDOW.events.closing += on_closing
-    webview.start(private_mode=False)
+    if sys.platform == "win32" and not deps.webview2_version():  # pywebview would fall back to MSHTML (IE): the UI breaks
+        return _browser_fallback(url, not running)
+    try:
+        import webview
+
+        webview.settings["ALLOW_DOWNLOADS"] = True
+        webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+        WINDOW = webview.create_window("Reelwright", url, width=1480, height=920, min_size=(900, 600),
+                                       background_color="#0B0C10", text_select=True,
+                                       minimized="--minimized" in sys.argv)  # started with Windows: wait in the taskbar
+        WINDOW.events.closing += on_closing
+        webview.start(private_mode=False)
+    except Exception:  # a broken WebView2 / pythonnet: the app still works in the browser
+        traceback.print_exc()
+        WINDOW = None
+        _browser_fallback(url, not running)
 
 
 if __name__ == "__main__":

@@ -6,10 +6,10 @@
 
 ffmpeg: by default the build copies the ffmpeg on PATH (for a personal build, e.g. gyan.dev's GPL "full" build with
 libx264 and NVENC). A GPL ffmpeg must not ship with a closed app, so a build for others uses --lgpl: the FFmpeg-Builds
-(formerly BtbN) win64 LGPL build below, downloaded once into build/ffmpeg-lgpl/ (gitignored) and checked against its
+(formerly BtbN) win64 LGPL build, downloaded once into build/ffmpeg-lgpl/ (gitignored) and checked against its
 sha256. It has NVENC/QSV/AMF/Media Foundation and OpenH264 but no libx264 (media.ENCODERS falls back to OpenH264) and no
-boxblur/eq filters (media._blur/_eq substitute gblur/lutyuv). To move the pin, take a month-end autobuild (those are kept)
-from https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases and copy its URL and the sha256 GitHub shows for the asset.
+boxblur/eq filters (media._blur/_eq substitute gblur/lutyuv). The pin (URL + sha256), the extraction and the licence notice
+live in reelwright/deps.py, shared with the app's own automatic ffmpeg install: move the pin there.
 """
 import hashlib
 import shutil
@@ -17,21 +17,19 @@ import site
 import subprocess
 import sys
 import urllib.request
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from reelwright.deps import FF_TOOLS as TOOLS, FFMPEG_NOTICE, LGPL_SHA256, LGPL_URL, extract_ffmpeg  # noqa: E402
+
 SEP = ";" if sys.platform == "win32" else ":"
-LGPL_URL = ("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/"
-            "ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-8.1.zip")  # FFmpeg 8.1.3, release branch, built 2026-10-31
-LGPL_SHA256 = "d4c2a42673917b4a97104a3e9f082729a9730796b98664e37c0b7eba6c6c613d"
 LGPL_CACHE = ROOT / "build" / "ffmpeg-lgpl"
-TOOLS = ("ffmpeg.exe", "ffprobe.exe", "LICENSE.txt")
 
 
 def fetch_lgpl(cache: Path = LGPL_CACHE, url: str = LGPL_URL, sha: str = LGPL_SHA256) -> list[Path]:
     """The pinned LGPL ffmpeg.exe, ffprobe.exe and its LICENSE.txt, downloaded once (cached by checksum), verified, and
-    pulled out of the zip by name only (no paths from the archive are used)."""
+    pulled out of the zip by name only (deps.extract_ffmpeg: no paths from the archive are used)."""
     key = sha[:16]
     folder, zpath = cache / key, cache / f"{key}.zip"
     found = [folder / t for t in TOOLS]
@@ -48,18 +46,7 @@ def fetch_lgpl(cache: Path = LGPL_CACHE, url: str = LGPL_URL, sha: str = LGPL_SH
             part.unlink()
             raise RuntimeError(f"LGPL ffmpeg checksum mismatch: expected {sha}, got {got} ({url})")
         part.replace(zpath)
-    folder.mkdir(exist_ok=True)
-    with zipfile.ZipFile(zpath) as z:
-        for name in z.namelist():
-            parts = name.split("/")
-            if (parts[-1] in TOOLS[:2] and parts[-2:-1] == ["bin"]) or (parts[-1] == TOOLS[2] and len(parts) == 2):
-                part = folder / (parts[-1] + ".part")  # whole files only: a crash mid-write leaves no truncated exe
-                part.write_bytes(z.read(name))
-                part.replace(folder / parts[-1])
-    missing = [p.name for p in found if not p.is_file()]
-    if missing:
-        raise RuntimeError(f"The LGPL ffmpeg zip has no {', '.join(missing)}")
-    return found
+    return extract_ffmpeg(zpath, folder)
 
 
 def main():
@@ -97,12 +84,7 @@ def main():
         shutil.copy2(ff, out / "ffmpeg.exe")
         shutil.copy2(fp, out / "ffprobe.exe")
         shutil.copy2(lic, out / "FFMPEG-LICENSE.txt")
-        (out / "FFMPEG-NOTICE.txt").write_text(
-            "This program runs FFmpeg (ffmpeg.exe, ffprobe.exe), licensed under the GNU LGPL v2.1 or later (FFMPEG-LICENSE.txt).\n"
-            f"Binaries: {LGPL_URL}\nsha256: {LGPL_SHA256}\n"
-            "Source code: https://git.ffmpeg.org/ffmpeg.git (release/8.1, commit 8dca1586f4) and the build scripts at\n"
-            "https://github.com/FFmpeg-Builds/FFmpeg-Builds. They are separate programs: replace them with any compatible build.\n",
-            "utf-8")
+        (out / "FFMPEG-NOTICE.txt").write_text(FFMPEG_NOTICE.format(licence="FFMPEG-LICENSE.txt"), "utf-8")
     else:
         for tool in ("ffmpeg", "ffprobe"):  # make the app self-contained
             src = shutil.which(tool)

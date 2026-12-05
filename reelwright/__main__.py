@@ -21,6 +21,9 @@ if __name__ == "__main__":
     if cmd == "relay":
         from .relay import main
         sys.exit(main(sys.argv[2:]))
+    from .deps import ensure_source_requirements
+    if msg := ensure_source_requirements():  # pip-installs missing packages into this interpreter (never in the .exe)
+        print(msg, file=sys.stderr)
     import uvicorn
 
     from .desktop import kill_children_on_exit

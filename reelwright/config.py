@@ -88,6 +88,7 @@ DEFAULTS = {
     "remote_dev_sim": False,    # Developer: the phone simulator's pairing shortcut (loopback only; never reachable from the LAN)
     "ui_scale": {},             # per-component interface scale, e.g. {"app": 1.1, "text": 1.2} (kept across restarts/updates)
     "close_to_taskbar": True,   # the window's ✕ minimizes (jobs keep running); "Quit Reelwright" exits
+    "auto_update_ytdlp": True,  # deps.py: a yt-dlp over 60 days old is updated in the background (checked at most once a day)
     # other AI providers (providers.py): which one each task uses, their settings, and the two-model consensus mode
     "ai_routes": {},            # task -> provider, e.g. {"find": "ollama"}; a missing task uses "anthropic"
     "ai_providers": {},         # provider -> {model, base_url, api_key, ...}, merged over PROVIDER_DEFAULTS

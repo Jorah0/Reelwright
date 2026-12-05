@@ -14,17 +14,30 @@ from pathlib import Path
 import numpy as np
 
 def _tool(name: str) -> str:
-    """Prefer an ffmpeg bundled next to Reelwright.exe, then PATH."""
+    """An ffmpeg bundled next to Reelwright.exe, then PATH, then the one deps.py downloads into DATA/tools/ffmpeg."""
     import sys
+
+    from .config import DATA
 
     bundled = Path(sys.executable).parent / f"{name}.exe"
     if getattr(sys, "frozen", False) and bundled.exists():
         return str(bundled)
-    return shutil.which(name) or name
+    local = DATA / "tools" / "ffmpeg" / f"{name}.exe"
+    return shutil.which(name) or (str(local) if local.is_file() else name)
 
 
 FFMPEG = _tool("ffmpeg")
 FFPROBE = _tool("ffprobe")
+
+
+def use_ffmpeg(folder: Path) -> None:
+    """Switch to the ffmpeg/ffprobe in `folder` (deps.py installed it); what was learned about the old one is forgotten."""
+    global FFMPEG, FFPROBE
+    FFMPEG, FFPROBE = str(folder / "ffmpeg.exe"), str(folder / "ffprobe.exe")
+    _ffmpeg_list.cache_clear()
+    licence.cache_clear()
+    _probes.clear()
+
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOCAL_ONLY = ["-protocol_whitelist", "file,pipe"]  # a file is probed by content: a disguised playlist can't fetch URLs
 
@@ -254,23 +267,12 @@ MODEL_MAX = 200 << 20  # the largest model fetched is ~27 MB; a download past th
 
 def fetch_model(name: str, url: str, sha256: str | None = None) -> Path:
     """A small model file in the data folder, downloaded once. With sha256, a download that doesn't match is refused."""
-    import hashlib
-    import urllib.request
-
+    from . import deps
     from .config import DATA
 
     model = DATA / "models" / name
-    if not model.exists():  # download to .part then rename: an interrupted fetch never leaves a corrupt model behind
-        model.parent.mkdir(parents=True, exist_ok=True)
-        part = model.with_suffix(".part")
-        with urllib.request.urlopen(url, timeout=20) as r:
-            body = r.read(MODEL_MAX + 1)
-        if len(body) > MODEL_MAX:
-            raise RuntimeError(f"Download of {name} is too big (over {MODEL_MAX >> 20} MB); not using it.")
-        if sha256 and hashlib.sha256(body).hexdigest() != sha256:
-            raise RuntimeError(f"Download of {name} failed its SHA-256 check (expected {sha256[:12]}…); not using it.")
-        part.write_bytes(body)
-        os.replace(part, model)
+    if not model.exists():  # streamed to .part then renamed: an interrupted fetch never leaves a corrupt model behind
+        deps.download(url, model, MODEL_MAX, sha256)
     return model
 
 
