@@ -2,7 +2,8 @@
 
 Each case in evals/cases/*.json is a small transcript with its signals, the good moments a creator would post (with where
 their setup starts and their payoff lands) and known bad ones (sponsor reads, brb breaks...). A run sends every case through
-the same steps as pipeline._find — the finder, ai.refine, then the setup guard (context.guard) — and scores the picks:
+the same steps as pipeline._find — the finder, ai.refine, the filler skip (context.skip_filler), then the setup guard
+(context.guard) — and scores the picks:
 
   precision_at_k  share of the top k picks (k = number of good moments) that hit a good moment (IoU >= 0.5; one pick each)
   iou             best IoU each good moment gets from the top k, averaged
@@ -84,6 +85,7 @@ def pick(case: dict, finder: str, guard: bool = True) -> list[dict]:
             ai._find_pass = lambda *a, **k: [dict(x) for x in case["stub"]]
         raw = ai.find_moments(segs, dur, {**sig, "video_type": {"type": case.get("video_type")}}, count, lo, hi, target=target)
         found = ai.refine(raw, segs, dur, lo, hi, target=target)
+    found = context.skip_filler(found, segs, lo)  # sponsor reads, brb, intros / outros: as pipeline._find, guard or not
     if guard:
         found = ai._dedupe(context.guard(found, segs, hi, sig))
     return [{"start": c["start"], "end": c["end"], "title": c.get("title", "")} for c in found[:count]]

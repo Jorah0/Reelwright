@@ -623,6 +623,16 @@ def test_an_expired_clip_cannot_be_posted_or_rendered():
     assert store.find("upload") == []
 
 
+def test_a_queued_render_shows_as_rendering_before_its_job_starts(jobs):
+    """Clip Studio polls while export.status is "rendering". Marked only when the job started (2 s later, or minutes behind
+    another render), the first poll saw no render in progress and stopped: the page never showed the finished file."""
+    c = clip(project(), rendered=False)
+    pipeline.request_export(c["id"])
+    ex = store.get("clip", c["id"])["export"]
+    assert ex["status"] == "rendering" and ex["rev"] == c["rev"] and ex["progress"] == 0
+    assert [j["kind"] for j in jobs] == ["export"]
+
+
 def test_projects_are_not_deleted_while_the_folder_moves_or_is_away(api, tmp_path):
     p = project()
     config.save({"storage_move": {"from": "a", "to": "b", "phase": "copy"}})

@@ -303,6 +303,8 @@ def auto_update_ytdlp() -> bool:
     """Queue an update when the active yt-dlp is over YTDLP_MAX_AGE days old: at most one check a day, only while the
     setting is on. A current yt-dlp means no network request at all."""
     from . import config
+    if config.DEMO:  # a fresh sandbox every run: its once-a-day stamp is always new, and it must not touch the real Python
+        return False
     if not config.load().get("auto_update_ytdlp", True) or ytdlp_age(ytdlp_version()) <= YTDLP_MAX_AGE:
         return False
     stamp = _pylib() / "checked"
@@ -341,12 +343,31 @@ def _installed(name: str) -> bool:
         return False
 
 
+_OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, "==": lambda a, b: a == b, "!=": lambda a, b: a != b,
+        ">": lambda a, b: a > b, "<": lambda a, b: a < b}
+
+
+def meets(req: str, version: str) -> bool:
+    """version satisfies req's pins (">=0.136,<1", "==1.6.6"); numeric parts only.
+    ponytail: no pre-release / wildcard / ~= handling, add packaging.specifiers if requirements.txt ever uses them."""
+    v = _ver(version)
+    return all(_OPS[op](v, _ver(want)) for op, want in re.findall(r"(>=|<=|==|!=|>|<)\s*([\w.]+)", req.split(";")[0]))
+
+
+def _too_old(req: str) -> bool:
+    try:
+        return not meets(req, importlib.metadata.version(_dist_name(req)))
+    except importlib.metadata.PackageNotFoundError:
+        return True
+
+
 def missing_requirements() -> list[str]:
+    """Runtime requirements that aren't installed, or are installed outside their pins (pip install brings them in line)."""
     try:
         text = (ROOT / "requirements.txt").read_text("utf-8")
     except OSError:
         return []
-    return [r for r in runtime_requirements(text) if not _installed(_dist_name(r))]
+    return [r for r in runtime_requirements(text) if not _installed(_dist_name(r)) or _too_old(r)]
 
 
 def ensure_source_requirements() -> str | None:

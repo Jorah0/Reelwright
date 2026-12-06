@@ -132,6 +132,16 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def start_remote(rport: int) -> dict:
+    """Turn on the sandbox's phone remote and return the simulator link; the remote's own error if it can't listen."""
+    from . import remote
+    config.save({"remote_enabled": True, "remote_port": rport, "remote_dev_sim": True})
+    st = remote.apply()
+    if st["error"] or not st["running"]:
+        raise RuntimeError(st["error"] or f"The phone remote didn't start on port {rport}.")
+    return remote.sim_link()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m reelwright demo", description="Reelwright demo sandbox (no real accounts, no uploads).")
     ap.add_argument("--port", type=int, default=0, help="the app's port (default: a free one)")
@@ -150,15 +160,16 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.rmtree(data, ignore_errors=True)
     import uvicorn
 
-    from . import remote
     port, rport = args.port or _free_port(), args.remote_port or _free_port()
     os.environ["REELWRIGHT_PORT"] = str(port)  # before server.py loads: its local-host check uses it
     from . import server  # after the port is set; its per-launch token is printed below for the demo's tools
     server._publish_token()
     ids = seed(small=args.small)
-    config.save({"remote_enabled": True, "remote_port": rport, "remote_dev_sim": True})
-    remote.apply()
-    sim = remote.sim_link()
+    try:
+        sim = start_remote(rport)
+    except RuntimeError as e:
+        print(f"Demo: {e}", file=sys.stderr, flush=True)
+        return 2
     print(json.dumps({"app": f"http://127.0.0.1:{port}/", "remote": f"http://127.0.0.1:{rport}/", "sim": sim["url"], "data": str(config.DATA),
                       "token": server.TOKEN, "open": f"http://127.0.0.1:{port}/?rw_token={server.TOKEN}", "ids": ids}), flush=True)
     if args.open:

@@ -1,11 +1,13 @@
 """NLE export: a clip or a long form as an FCPXML 1.10 timeline (Final Cut Pro, DaVinci Resolve), a CMX3600 EDL
-(Premiere, Resolve) and an SRT of its captions, so a pro editor can finish it elsewhere.
+(Premiere, Resolve), OpenTimelineIO JSON (Resolve, Nuke Studio, Blender, any OTIO adapter) and an SRT of its captions,
+so a pro editor can finish it elsewhere.
 
 Every format is built from one timeline dict: the source file, its rate and size, the kept source spans in timeline
 order (the render's cuts: silences, fillers, text cuts, long-form segments), markers at timeline seconds, and the
 caption words in source seconds. Times are frame-exact: each span's in/out is rounded to a frame and the timeline
 advances by whole frames, so the formats agree with each other. Speed changes are not carried (the NLE timeline is
-1×). ponytail: no OpenTimelineIO JSON; FCPXML and EDL cover Resolve, Final Cut and Premiere. Add it when asked."""
+1×). The OTIO JSON is written by hand (its schema is plain JSON): no opentimelineio dependency for one format."""
+import json
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
@@ -28,6 +30,11 @@ def _drop(r: Fraction) -> int:
 
 def frames(t: float, r: Fraction) -> int:
     return round(Fraction(t).limit_denominator(100000) * r)
+
+
+def _clean(s) -> str:
+    """Printable text only: XML 1.0 forbids control characters (a chat-derived label can carry one) and an EDL is plain text."""
+    return "".join(ch for ch in str(s) if ch.isprintable())
 
 
 def _ft(n: int, r: Fraction) -> str:
@@ -56,21 +63,21 @@ def fcpxml(tl: dict) -> str:
     res = ET.SubElement(root, "resources")
     ET.SubElement(res, "format", id="r1", frameDuration=_ft(1, r), width=str(tl["width"]), height=str(tl["height"]))
     audio = {"hasAudio": "1", "audioSources": "1", "audioChannels": "2", "audioRate": "48000"} if tl.get("has_audio") else {}
-    asset = ET.SubElement(res, "asset", id="r2", name=Path(tl["src"]).stem, start="0s", duration=_ft(frames(tl["duration"], r), r),
+    asset = ET.SubElement(res, "asset", id="r2", name=_clean(Path(tl["src"]).stem), start="0s", duration=_ft(frames(tl["duration"], r), r),
                           hasVideo="1", format="r1", **audio)
     ET.SubElement(asset, "media-rep", kind="original-media", src=Path(tl["src"]).resolve().as_uri())
     event = ET.SubElement(ET.SubElement(root, "library"), "event", name="Reelwright")
-    seq = ET.SubElement(ET.SubElement(event, "project", name=tl["name"]), "sequence", format="r1", duration=_ft(total, r),
+    seq = ET.SubElement(ET.SubElement(event, "project", name=_clean(tl["name"])), "sequence", format="r1", duration=_ft(total, r),
                         tcStart="0s", tcFormat="DF" if _drop(r) else "NDF")
     spine = ET.SubElement(seq, "spine")
-    clips = [ET.SubElement(spine, "asset-clip", ref="r2", name=tl["name"], offset=_ft(at, r), start=_ft(i, r),
+    clips = [ET.SubElement(spine, "asset-clip", ref="r2", name=_clean(tl["name"]), offset=_ft(at, r), start=_ft(i, r),
                            duration=_ft(o - i, r), format="r1") for i, o, at in spans]
     for t, label, kind in tl["markers"]:  # in the asset-clip it lands in, at that clip's own (source) time
         n = frames(t, r)
         k = next((k for k, (i, o, at) in enumerate(spans) if at <= n < at + o - i), None)
         if k is not None:
             i, _, at = spans[k]
-            attrs = {"start": _ft(i + n - at, r), "duration": _ft(1, r), "value": str(label)[:100]}
+            attrs = {"start": _ft(i + n - at, r), "duration": _ft(1, r), "value": _clean(label)[:100]}
             ET.SubElement(clips[k], "chapter-marker" if kind == "chapter" else "marker", **attrs,
                           **({"posterOffset": "0s"} if kind == "chapter" else {}))
     ET.indent(root)
@@ -109,9 +116,40 @@ def edl(tl: dict) -> str:
             lines += [f"{ev:03d}  AX       {track:<5} C        {timecode(i, fps)} {timecode(o, fps)} "
                       f"{timecode(rec0 + at, fps)} {timecode(rec0 + at + o - i, fps)}", f"* FROM CLIP NAME: {name}", ""]
     for t, label, kind in tl["markers"]:
-        text = " ".join(str(label).split())[:60]
+        text = " ".join(_clean(label).split())[:60]
         lines.append(f"* LOC: {timecode(rec0 + frames(t, r), fps)} {'BLUE' if kind == 'chapter' else 'RED':<7} {text}")
     return "\n".join(lines).rstrip() + "\n"
+
+
+# ---------- OpenTimelineIO ----------
+
+def _rt(n: int, r: Fraction) -> dict:
+    return {"OTIO_SCHEMA": "RationalTime.1", "rate": float(r), "value": float(n)}
+
+
+def _range(start: int, dur: int, r: Fraction) -> dict:
+    return {"OTIO_SCHEMA": "TimeRange.1", "start_time": _rt(start, r), "duration": _rt(dur, r)}
+
+
+def otio(tl: dict) -> str:
+    """One video (and, with sound, one audio) track of the kept spans, back to back; markers on the video track at
+    timeline frames (RED marker, BLUE chapter), as the EDL places them."""
+    r, spans = rate(tl["fps"]), _spans(tl)
+    ref = {"OTIO_SCHEMA": "ExternalReference.1", "metadata": {}, "name": Path(tl["src"]).name,
+           "available_range": _range(0, frames(tl["duration"], r), r), "target_url": Path(tl["src"]).resolve().as_uri()}
+
+    def track(kind: str, markers: list) -> dict:
+        clips = [{"OTIO_SCHEMA": "Clip.1", "metadata": {}, "name": f"{_clean(tl['name'])} {n + 1}", "source_range": _range(i, o - i, r),
+                  "effects": [], "markers": [], "media_reference": ref} for n, (i, o, _) in enumerate(spans)]
+        return {"OTIO_SCHEMA": "Track.1", "metadata": {}, "name": kind, "source_range": None, "effects": [],
+                "markers": markers, "kind": kind, "children": clips}
+    marks = [{"OTIO_SCHEMA": "Marker.2", "metadata": {}, "name": " ".join(_clean(label).split())[:100], "comment": "",
+              "color": "BLUE" if kind == "chapter" else "RED", "marked_range": _range(frames(t, r), 0, r)}
+             for t, label, kind in tl["markers"]]
+    tracks = [track("Video", marks)] + ([track("Audio", [])] if tl.get("has_audio") else [])
+    return json.dumps({"OTIO_SCHEMA": "Timeline.1", "metadata": {}, "name": _clean(tl["name"]), "global_start_time": None,
+                       "tracks": {"OTIO_SCHEMA": "Stack.1", "metadata": {}, "name": "tracks", "source_range": None,
+                                  "effects": [], "markers": [], "children": tracks}}, indent=2) + "\n"
 
 
 # ---------- SRT ----------

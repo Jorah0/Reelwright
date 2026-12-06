@@ -7,11 +7,6 @@ from . import accounts, config, platforms, store, vault
 router = APIRouter()
 
 
-@router.on_event("startup")
-def _seal_secrets():
-    vault.migrate()  # idempotent; every writer also seals, so the order against other startup work doesn't matter
-
-
 @router.get("/api/vault")
 def vault_status():
     return vault.status()

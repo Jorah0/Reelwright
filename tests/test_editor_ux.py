@@ -183,6 +183,38 @@ def test_fcpxml_is_well_formed_with_frame_exact_timings():
     assert ch.get("start") == "405/30s" and ch.get("value") == "Part 2"  # 2.5 s on the timeline = 0.5 s into the 2nd clip
 
 
+def test_otio_carries_the_same_frame_exact_cuts_and_markers_as_the_edl():
+    """OpenTimelineIO JSON (Resolve, Premiere via plugin, Nuke Studio, Blender, any OTIO adapter): one video and one audio
+    track of the kept spans, markers on the video track at timeline frames, the source as a file:// reference."""
+    doc = json.loads(nle.otio(_tl(markers=[(0.5, "Hype", "marker"), (2.5, "Part 2", "chapter")])))
+    assert doc["OTIO_SCHEMA"] == "Timeline.1" and doc["name"] == "My clip"
+    video, audio = doc["tracks"]["children"]
+    assert (video["kind"], audio["kind"]) == ("Video", "Audio") and video["OTIO_SCHEMA"] == "Track.1"
+    spans = [(c["source_range"]["start_time"]["value"], c["source_range"]["duration"]["value"]) for c in video["children"]]
+    assert spans == [(300, 60), (390, 45)] and all(c["source_range"]["start_time"]["rate"] == 30 for c in video["children"])
+    assert video["children"][0]["media_reference"]["target_url"].startswith("file:")
+    assert [(m["name"], m["marked_range"]["start_time"]["value"], m["color"]) for m in video["markers"]] == \
+        [("Hype", 15, "RED"), ("Part 2", 75, "BLUE")]
+    assert len(audio["children"]) == 2
+    assert not json.loads(nle.otio({**_tl(), "has_audio": False}))["tracks"]["children"][1:]  # no sound: no audio track
+    try:  # the real library reads it back, when it's installed
+        import opentimelineio as otio
+    except ImportError:
+        return
+    tl = otio.adapters.read_from_string(nle.otio(_tl()), "otio_json")
+    assert tl.duration().value == 105
+
+
+def test_a_control_character_in_a_label_never_breaks_the_exports():
+    """Found by fuzzing: a marker label with a control character (chat-derived signal labels, a typed marker) was written into
+    the FCPXML raw, which XML 1.0 forbids: Resolve and Final Cut refused the whole file. The EDL comment carried it too."""
+    tl = {**_tl(markers=[(0.5, "Hy\x08pe\x00", "marker"), (2.5, "Part\x0c 2\x1b", "chapter")]), "name": "My\x07 clip"}
+    root = ET.fromstring(nle.fcpxml(tl))  # well-formed
+    assert root.find(".//spine/asset-clip/marker").get("value") == "Hype" and root.find(".//project").get("name") == "My clip"
+    assert not [ch for ch in nle.edl(tl) if ord(ch) < 32 and ch not in "\n"]
+    assert json.loads(nle.otio(tl))["tracks"]["children"][0]["markers"][0]["name"] == "Hype"
+
+
 def test_fcpxml_ntsc_rate():
     root = ET.fromstring(nle.fcpxml(_tl(fps=29.97, keeps=[(10.0, 12.0)])))
     assert root.find("resources/format").get("frameDuration") == "1001/30000s"
@@ -231,7 +263,7 @@ def test_clip_export_routes_use_the_render_keeps_and_markers():
     assert tl["keeps"] == [(10.0, 12.0), (13.0, 20.0)] and tl["markers"] == [(4.0, "clip that", "marker")]
     cl = _client()
     store.update("clip", c["id"], {"title": "日本 clip ✦"})  # non-Latin titles: an ASCII filename plus filename*
-    for fmt, ctype in (("fcpxml", "xml"), ("edl", "text"), ("srt", "text")):
+    for fmt, ctype in (("fcpxml", "xml"), ("edl", "text"), ("srt", "text"), ("otio", "json")):
         r = cl.get(f"/api/clips/{c['id']}/nle/{fmt}")
         assert r.status_code == 200 and ctype in r.headers["content-type"] and "attachment" in r.headers["content-disposition"]
     assert cl.get(f"/api/clips/{c['id']}/nle/exe").status_code == 404

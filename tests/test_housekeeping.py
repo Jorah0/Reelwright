@@ -122,14 +122,40 @@ def test_only_the_windows_connection_reset_noise_is_silenced():
         loop.close()
 
 
-def test_the_server_installs_the_reset_filter_at_startup():
-    assert server._quiet_resets in server.app.router.on_startup
+def test_the_server_installs_the_reset_filter_at_startup(monkeypatch):
+    monkeypatch.setattr(server, "_start", lambda: None)
+    monkeypatch.setattr(server.vault, "migrate", lambda: None)
+
+    async def boot():  # the app's lifespan, inside the loop uvicorn serves on
+        async with server.app.router.lifespan_context(server.app):
+            return asyncio.get_running_loop().get_exception_handler()
     loop = asyncio.new_event_loop()
     try:
-        loop.run_until_complete(server._quiet_resets())  # inside the loop uvicorn serves on
-        assert getattr(loop.get_exception_handler(), "__name__", "") == "_ignore_reset"
+        assert getattr(loop.run_until_complete(boot()), "__name__", "") == "_ignore_reset"
     finally:
         loop.close()
+
+
+def test_the_lifespan_runs_every_start_up_step(monkeypatch):
+    """Router on_startup hooks are deprecated and a newer FastAPI/Starlette skips them next to a lifespan: every start-up
+    step lives in server._lifespan, so the model-selection migration and live chat capture can't silently stop."""
+    from reelwright import chatlog
+    from reelwright.models import selections
+    ran = []
+    monkeypatch.setattr(server, "_start", lambda: ran.append("start"))
+    monkeypatch.setattr(server.vault, "migrate", lambda: ran.append("vault"))
+    monkeypatch.setattr(selections, "migrate", lambda: ran.append("selections"))
+    monkeypatch.setattr(chatlog, "apply", lambda: ran.append("chatlog"))
+
+    async def boot():
+        async with server.app.router.lifespan_context(server.app):
+            pass
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(boot())
+    finally:
+        loop.close()
+    assert sorted(ran) == ["chatlog", "selections", "start", "vault"]
 
 
 # ---------- 3. training artifacts ----------
@@ -346,3 +372,25 @@ def test_space_saver_keeps_a_job_any_release_still_points_at_and_is_opt_in(mem):
     j = _job(age=30)
     storage.cleanup(now=NOW)
     assert Path(j["dir"]).exists()
+
+
+# ---------- views that changed while a player or a request was busy ----------
+
+def test_players_and_late_replies_never_write_into_a_view_that_is_gone():
+    """A paused <video> fires "pause" as its view is replaced, and a slow reply lands after the tab closed: both wrote into
+    elements that no longer exist (TypeError in the Long-form editor and Models -> This PC)."""
+    js = (PKG / "static" / "app.js").read_text("utf-8")
+    assert '$("[data-act=play]").textContent' not in js
+    body = js[js.index("async function hardwareTab()"):]
+    body = body[:body.index("\n  }\n")]
+    assert body.index('const tab = $("#mtab")') < body.index("tab.innerHTML") and "if (!tab) return" in body
+
+
+def test_start_up_runs_through_a_lifespan_not_the_deprecated_on_event(monkeypatch):
+    for f in ("server.py", "routes_publish.py"):
+        assert "on_event" not in (PKG / f).read_text("utf-8"), f
+    ran = []
+    monkeypatch.setattr(server, "_start", lambda: ran.append("start"))
+    monkeypatch.setattr(server.vault, "migrate", lambda: ran.append("vault"))
+    with TestClient(server.app, base_url=f"http://127.0.0.1:{server.PORT}"):
+        assert ran == ["start", "vault"]

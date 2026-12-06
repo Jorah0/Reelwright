@@ -89,7 +89,7 @@ def test_openai_compatible_request_shape(net):
 
 def test_bad_json_is_retried_once_with_the_validation_error_then_fails_clearly(net):
     replies = iter(['{"nope": 1}', json.dumps({"query": "fixed"})])
-    net.reply(lambda req, body: {"message": {"content": next(replies)}, "done": True})
+    net.reply(lambda req, body: {"models": []} if req.url.path == "/api/ps" else {"message": {"content": next(replies)}, "done": True})
     cfg = {"base_url": "http://127.0.0.1:11434", "model": "m"}
     assert providers.ask("ollama", cfg, "S", "U", ai.Query).query == "fixed"
     retry = net.sent[-1]["body"]["messages"]
@@ -123,7 +123,7 @@ def test_routing_per_task_and_usage_metering(net, monkeypatch):
                                       "social_caption": "c"})))
     monkeypatch.setattr(ai.config, "api_key", lambda: "")  # no Claude key needed for an Ollama-routed task
     d = ai.youtube_meta({"start": 0, "end": 10, "title": "t", "hook": "h"}, SEGS, vertical=False)
-    assert d["title"] == "T" and net.sent[0]["body"]["model"] == "qwen3:8b"
+    assert d["title"] == "T" and [s for s in net.sent if s["url"].endswith("/api/chat")][0]["body"]["model"] == "qwen3:8b"
     row = store.find("usage")[0]
     assert row["model"] == "ollama:qwen3:8b" and row["cost"] is None and row["input"] == 120 and row["output"] == 30
     assert usage.summary()["by_model"]["ollama:qwen3:8b"] == {"calls": 1, "input": 120, "output": 30, "cache_read": 0,
@@ -288,6 +288,26 @@ def test_base_url_with_credentials_is_refused():
         providers.check_url("http://user:pass@127.0.0.1:11434")
 
 
+@pytest.mark.parametrize("url", ["http://@127.0.0.1:11434", "http://127.0.0.1\x08:11434", "http://ollama .lan/", "https://host\n/v1",
+                                 "https://<ib$;|host/v1", "http://127.0.0.1:99999", "http://127.0.0.1:abc"])
+def test_a_base_url_with_stray_characters_is_refused_when_saved(url):
+    """Found by fuzzing: an empty user part and control characters passed the check, then failed later inside httpx."""
+    with pytest.raises(ValueError):
+        providers.check_url(url)
+
+
+def test_a_pasted_api_key_loses_its_line_break_and_one_with_a_break_inside_is_refused():
+    """A key copied with its line break would go into the Authorization header, where httpx's error quotes it back."""
+    from fastapi import HTTPException
+
+    from reelwright import server
+    patch = {"ai_providers": {"openai": {"api_key": "  sk-abc123\r\n"}}}
+    server._check_ai_settings(patch)
+    assert patch["ai_providers"]["openai"]["api_key"] == "sk-abc123"
+    with pytest.raises(HTTPException):
+        server._check_ai_settings({"ai_providers": {"openai": {"api_key": "sk-abc\r\nX-Evil: 1"}}})
+
+
 # ---------- features routed to another provider don't need an Anthropic key ----------
 
 def _ollama_only():
@@ -362,3 +382,33 @@ def test_long_video_chunks_keep_the_callers_context(monkeypatch):
     finally:
         probe.reset(token)
     assert seen and set(seen) == {"trial"}
+
+
+def test_a_busy_ollama_says_what_holds_the_gpu_and_a_stall_names_it(net, monkeypatch):
+    """A local model the user runs elsewhere (a 27B coder) filled the GPU: the call waited 10 minutes with no word of why."""
+    from reelwright import pipeline
+    notes = []
+    monkeypatch.setattr(pipeline, "job_note", notes.append)
+
+    def fn(req, body):
+        if req.url.path == "/api/ps":
+            return {"models": [{"name": "qwen3.6-cline:27b", "size_vram": 20 * 2**30}]}
+        if req.url.path == "/api/chat":
+            raise httpx.ReadTimeout("no reply", request=req)
+        return {"models": []}
+    net.reply(fn)
+    with pytest.raises(RuntimeError, match="qwen3.6-cline:27b"):
+        providers.ask("ollama", {"model": "llama3.2:3b"}, "SYS", "hello", ai.Query)
+    assert notes and "llama3.2:3b" in notes[0] and "qwen3.6-cline:27b" in notes[0]
+
+
+def test_an_idle_ollama_adds_no_note(net, monkeypatch):
+    from reelwright import pipeline
+    monkeypatch.setattr(pipeline, "job_note", lambda m: pytest.fail(f"noted {m!r}"))
+
+    def fn(req, body):
+        if req.url.path == "/api/ps":
+            return {"models": [{"name": "llama3.2:3b", "size_vram": 2**30}]}
+        return ollama_chat(json.dumps({"query": "x"}))(req, body)
+    net.reply(fn)
+    assert providers.ask("ollama", {"model": "llama3.2:3b"}, "SYS", "hello", ai.Query).query == "x"

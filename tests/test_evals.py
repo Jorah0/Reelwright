@@ -52,3 +52,11 @@ def test_offline_run_is_free_covers_every_case_and_shows_the_setup_guard_working
         assert all(v is None or 0.0 <= v <= 1.0 for v in finder["summary"].values())
     assert on["stub"]["summary"]["complete"] > off["stub"]["summary"]["complete"]
     assert ai._find_pass.__module__ == "reelwright.ai"  # the stub was put back
+
+
+def test_recorded_picks_keep_their_setup_and_stay_out_of_dead_air(monkeypatch):
+    """Floors from the 2026-12-05 audit fixes (discourse markers in the setup guard, the filler filter): the recorded AI picks
+    were 42 % complete with 31 % in sponsor reads / brb breaks / intros."""
+    monkeypatch.setattr(ai, "_ask", lambda *a, **k: pytest.fail("the offline eval must never call an AI"))
+    s = ev.evaluate(ev.load_cases(), ["stub"])["stub"]["summary"]
+    assert s["complete"] >= 0.7 and s["bad_rate"] <= 0.05 and s["precision_at_k"] == 1.0, s

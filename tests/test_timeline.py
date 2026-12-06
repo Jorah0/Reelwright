@@ -99,7 +99,7 @@ def test_effect_windows_follow_cuts_and_speed():
 def test_graphs_without_effects_are_byte_identical():
     base = media.build_filters({"aspect": "9:16", "fade_out": 1.0}, 1920, 1080, 10, True)
     assert base[0] == ("[0:v]crop=608:1080:656:0,scale=1080:1920,setsar=1,fade=t=out:st=9.00:d=1.00,subtitles=captions.ass,"
-                       "format=yuv420p[v];[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
+                       "format=yuv420p[v];[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
     for none in (None, []):
         assert media.build_filters({"aspect": "9:16", "fade_out": 1.0}, 1920, 1080, 10, True, effects=none) == base
     assert media.effect_windows(None, 0, None, 1) == []
@@ -209,6 +209,17 @@ def test_cancel_a_queued_job_only():
     assert store.get("job", q["id"])["status"] == "canceled"
     assert _client().post(f"/api/jobs/{r['id']}/cancel").status_code == 409
     assert _client().post("/api/jobs/nope/cancel").status_code == 404
+
+
+def test_canceling_a_queued_render_gives_the_clip_its_last_render_back(monkeypatch):
+    c = _project_clip({})
+    old = {"status": "done", "rev": c["rev"], "file": "old.mp4", "at": "2026-12-01T10:00:00", "progress": 1}
+    store.update("clip", c["id"], fn=lambda d: d.update(export=dict(old), rev=d["rev"] + 1))
+    monkeypatch.setattr(pipeline, "_enqueue", lambda job: None)  # stays queued: no worker picks it up
+    job = pipeline.request_export(c["id"])
+    assert store.get("clip", c["id"])["export"]["status"] == "rendering"  # Studio polls from the moment it's queued
+    assert _client().post(f"/api/jobs/{job['id']}/cancel").status_code == 200
+    assert store.get("clip", c["id"])["export"] == old  # not stuck on "rendering"; the older render is still listed
 
 
 # ---------- integration with the existing paths ----------

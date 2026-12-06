@@ -68,6 +68,45 @@ def test_dangling_openers():
         assert not context.dangling(t), t
 
 
+def test_a_discourse_marker_does_not_hide_a_sentence_that_leans_on_what_came_before():
+    """"Honestly, it was the printer." opens on a filler word, then a pronoun; "Wait, …" reacts to something already on
+    screen; "…again" points back. The guard used to treat all three as standalone and cut off their setup."""
+    for t in ("Honestly, it was the printer.", "Wait, pause, watch the magician's left hand.",
+              "Watch, I bet I fall off the map again.", "Okay so then we ran.", "Yeah, he did it."):
+        assert context.dangling(t), t
+    for t in ("Okay, ranked match, let's lock in.", "Watch this jump.", "Alright chat, welcome in.", "No way, my whole team died."):
+        assert not context.dangling(t), t
+
+
+def test_filler_means_ad_reads_breaks_and_intros_not_real_lines_that_share_a_word():
+    for t in ("Okay, I'm back.", "This episode is sponsored by CloudVault.", "Use code SHOW for twenty percent off.",
+              "Use code SHOW for 20% off.", "Smash that like button and subscribe.", "Don't forget to subscribe.",
+              "Yeah, it's a sandwich. Nothing happens.", "Okay, I need some water, be right back.", "Welcome back to the show."):
+        assert context.FILLER.search(t), t
+    for t in ("I threw the grenade and nothing happened!", "I'm back in the fight, three of them left.",
+              "You can use code completion for this part.", "The sponsor pulled out the night before the show.",
+              "They wouldn't let me subscribe to the beta."):  # punchlines and stories: trimming these cuts the clip's point
+        assert not context.FILLER.search(t), t
+
+
+def test_filler_picks_are_trimmed_or_dropped():
+    segs = [{"start": 0.0, "end": 4.5, "text": "Hey guys, welcome back to the kitchen."},
+            {"start": 4.7, "end": 9.4, "text": "Smash that like button and subscribe."},
+            {"start": 9.6, "end": 30.0, "text": "Most people get roast potatoes wrong, here is the trick that fixes it."},
+            {"start": 30.2, "end": 35.0, "text": "This episode is sponsored by CloudVault."},
+            {"start": 35.2, "end": 40.0, "text": "Use code SHOW for twenty percent off."},
+            {"start": 40.2, "end": 45.0, "text": "Okay, I need some water, be right back."}]
+    intro = {"start": 0.0, "end": 30.0, "score": 70}
+    [trimmed] = context.skip_filler([intro], segs, min_len=15)
+    assert (trimmed["start"], trimmed["end"]) == (9.6, 30.0)  # the like-and-subscribe opening goes, the content stays
+    assert context.skip_filler([{"start": 30.2, "end": 45.0, "score": 90}], segs, min_len=5) == []  # an ad read and a brb
+    assert context.skip_filler([intro], segs, min_len=25) == []  # too short once the intro is off
+    clean = {"start": 9.6, "end": 30.0, "score": 60}
+    assert context.skip_filler([clean], segs, min_len=15) == [clean]  # untouched
+    [g] = context.guard([{"start": 46.0, "end": 60.0}], segs + [{"start": 46.0, "end": 60.0, "text": "So anyway, back to it."}], 60)
+    assert g["start"] == 46.0  # the setup guard never reaches back into a brb line
+
+
 def test_guard_extends_a_clip_that_lacks_its_setup_and_leaves_a_complete_one_alone():
     late, whole = {"start": 9.2, "end": 26.0, "score": 80}, {"start": 4.2, "end": 26.0, "score": 70}
     fixed, kept = context.guard([late, whole], SEGS, max_len=30)

@@ -216,3 +216,12 @@ def test_classify_follows_the_provider_routing_and_the_models_release(monkeypatc
     monkeypatch.setattr(ai, "_ask", lambda *a, model=None, **k: calls.append(model) or _fake_vt())
     ai.classify_video("Episode 12", [])
     assert calls == [None]  # _ask then takes the release's model
+
+
+def test_the_language_whisper_heard_fills_in_an_unknown_one(monkeypatch):
+    """The keyword heuristic can't tell a language: the type said "unknown" after Whisper had detected English."""
+    p = pipeline.new_project("Untitled stream")
+    store.update("project", p["id"], {"language": "en"})
+    monkeypatch.setattr(pipeline.ai, "ready", lambda task: False)
+    vt = pipeline._video_type(p["id"], None, 600.0, {}, SEGS)
+    assert vt["language"] == "en" and store.get("project", p["id"])["video_type"]["language"] == "en"

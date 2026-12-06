@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 .playwright-mcp/
 .pytest_cache/
+.verify/

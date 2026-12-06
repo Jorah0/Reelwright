@@ -417,3 +417,26 @@ def test_no_settings_keys_tokens_or_files_are_exposed(phone, secrets_set):
     assert st == 200 and b"<html" in body and "frame-ancestors 'none'" in hdrs["Content-Security-Policy"]
     assert get(port, "/manifest.webmanifest")[0] == 200 and get(port, "/hmac.js")[0] == 200
     assert "remote_devices" not in config.public()  # the PC's settings page never carries the phones' secrets
+
+
+def test_the_demo_button_only_shows_where_the_demo_can_start(monkeypatch):
+    """The packaged .exe has no `demo` entry: the button there could only fail with a 400."""
+    monkeypatch.setattr(config, "FROZEN", True)
+    assert remote.local_status()["can_demo"] is False
+    monkeypatch.setattr(config, "FROZEN", False)
+    assert remote.local_status()["can_demo"] is True
+    assert "st.can_demo" in (Path(remote.__file__).parent / "static" / "app.js").read_text("utf-8")
+
+
+def test_the_demo_reports_the_remote_s_own_port_error():
+    """A --remote-port in the app's reserved range used to surface as "turn on the phone remote first"."""
+    from reelwright import demo
+    port = remote.MAIN_PORTS.start + 26
+    keys = ("remote_enabled", "remote_port", "remote_dev_sim")
+    old = {k: config.load()[k] for k in keys}
+    try:
+        with pytest.raises(RuntimeError, match=f"{port}.*1024 to 65535"):
+            demo.start_remote(port)
+    finally:  # start_remote saves the remote's settings: the tests after this one get them back as they were
+        config.save(old)
+        remote.apply()

@@ -75,23 +75,23 @@ def test_music_duck_off_mixes_without_a_sidechain():
 
 def test_music_only_clip_is_normalised_and_faded():
     g, _ = media.build_filters({"aspect": "9:16", "fade_out": 1.0}, 1920, 1080, 10, False, has_audio=False, music=True)
-    assert g.endswith("asetpts=PTS-STARTPTS,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
+    assert g.endswith("asetpts=PTS-STARTPTS,acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
 
 
 def test_graphs_without_the_new_options_are_byte_identical():
     assert media.build_filters({"aspect": "9:16", "fade_out": 1.0}, 1920, 1080, 10, True)[0] == (
         "[0:v]crop=608:1080:656:0,scale=1080:1920,setsar=1,fade=t=out:st=9.00:d=1.00,subtitles=captions.ass,format=yuv420p[v];"
-        "[0:a]loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
+        "[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=out:st=9.00:d=1.00[a]")
     ovs = [{"kind": "sound", "a": 1.0, "b": 2.0, "d": 1.0, "input": 1, "volume": 0.8}]
     assert media.build_filters({"aspect": "9:16", "fade_in": 0.5}, 1920, 1080, 10, False, overlays=ovs)[0] == (
         "[0:v]crop=608:1080:656:0,scale=1080:1920,setsar=1,fade=t=in:st=0:d=0.50,format=yuv420p[v];"
         "[0:a]aresample=48000,aformat=channel_layouts=stereo[a0];[1:a]atrim=0:1.000,asetpts=PTS-STARTPTS,aresample=48000,"
         "aformat=channel_layouts=stereo,volume=0.80,adelay=1000:all=1[s0];[a0][s0]amix=inputs=2:duration=first:"
-        "dropout_transition=0:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.50[a]")
+        "dropout_transition=0:normalize=0,acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.50[a]")
     assert media.build_filters({"aspect": "9:16", "contrast": 1.2, "fit": "blur"}, 1920, 1080, 10, False)[0] == (
         "[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];"
         "[b]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,"
-        "eq=brightness=0.000:contrast=1.200:saturation=1.000:gamma=1.000,format=yuv420p[v];[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+        "eq=brightness=0.000:contrast=1.200:saturation=1.000:gamma=1.000,format=yuv420p[v];[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
 
 
 def test_ducking_lowers_the_music_under_speech(tmp_path):
@@ -451,6 +451,54 @@ def test_qa_flags_a_frozen_picture_and_a_silent_opening(tmp_path):
     v = _video(tmp_path / "v.mov", vf="trim=0:0.5,tpad=stop_mode=clone:stop_duration=4", af="volume='if(lt(t,2.2),0,1)':eval=frame")
     codes = _codes(qa.lint({"edit": {"captions": False}, "project_id": ""}, v))
     assert {"frozen", "no_hook"} <= codes
+
+
+def lufs(path) -> float:
+    r = subprocess.run([media.FFMPEG, "-hide_banner", "-nostats", "-i", str(path), "-af", "ebur128", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)[-1])
+
+
+def test_normalize_loudness_reaches_the_target_on_peaky_stream_audio(tmp_path):
+    """Speech at about -20 LUFS with gunshot-like peaks near 0 dBFS: loudnorm alone can't raise it without breaking its own
+    -1.5 dB peak limit (it came out at -16). The render's chain evens out the peaks first, so the clip lands on -14."""
+    need_ffmpeg()
+    src, out = tmp_path / "peaky.wav", tmp_path / "out.wav"
+    ff("-f", "lavfi", "-i", "anoisesrc=c=pink:r=48000:a=0.25:d=20,volume='0.35+0.65*abs(sin(2*PI*3*t))':eval=frame,"
+       "lowpass=4000,volume=9.5dB", "-f", "lavfi", "-i", "anoisesrc=c=white:r=48000:a=1:d=20,"
+       "volume='if(lt(mod(t,2),0.006),3,0)':eval=frame", "-filter_complex",
+       "[0:a][1:a]amix=inputs=2:normalize=0,alimiter=limit=0.955:level=false:attack=0.1:release=5", str(src))
+    audio = media.build_filters({"aspect": "9:16"}, 1920, 1080, 20, False)[0].split("[v];", 1)[1]
+    ff("-i", str(src), "-filter_complex", audio, "-map", "[a]", "-ar", "48000", str(out))
+    assert abs(lufs(out) - qa.TARGET_LUFS) <= 1.0, lufs(out)
+
+
+def test_qa_loudness_hint_does_not_ask_for_a_setting_that_is_already_on():
+    log = "    I:         -17.9 LUFS\n"
+    off = next(i for i in qa.signal_issues(log, 30, True, normalized=False) if i["code"] == "loudness")
+    on = next(i for i in qa.signal_issues(log, 30, True, normalized=True) if i["code"] == "loudness")
+    assert "Turn on Normalize loudness" in off["fix"] and "Turn on" not in on["fix"]
+
+
+def test_neon_captions_outline_the_spoken_word_so_it_reads_on_bright_footage():
+    """Neon draws the outline in the highlight colour: the highlighted word was yellow on yellow and vanished."""
+    words = [{"s": 0.0, "e": 0.4, "w": "big"}, {"s": 0.4, "e": 0.8, "w": "play"}]
+    ass = media.build_ass(words, 0, 1, 1, (1080, 1920), style="neon")
+    first = next(line for line in ass.splitlines() if line.startswith("Dialogue:") and ",Cap," in line)
+    assert "\\3c&H00000000&" in first.split("BIG")[0]  # a dark outline on the spoken word
+    assert "\\3c&H0000D4FF&" in first  # put back to the neon glow for the rest
+
+
+def test_the_sticker_moves_off_the_corner_cam_when_they_share_a_corner():
+    pip = {"layout": "pip", "pip_corner": "tr", "sticker_pos": "top-right"}
+    assert media.sticker_spot(pip) == "top-left"
+    assert media.sticker_spot({**pip, "pip_corner": "bl", "sticker_pos": "bottom-left"}) == "bottom-right"
+    assert media.sticker_spot({**pip, "pip_corner": "tl"}) == "top-right"  # different corners: unchanged
+    assert media.sticker_spot({**pip, "layout": "single"}) == "top-right"  # no corner cam
+    assert media.sticker_spot({**pip, "sticker_pos": "top-center"}) == "top-center"
+    # the render, the long form and the QA check all place it there
+    for f in ("pipeline.py", "longform.py", "qa.py"):
+        assert 'e["sticker_pos"]' not in (ROOT / "reelwright" / f).read_text("utf-8"), f
 
 
 def test_qa_platform_length_and_size_limits():

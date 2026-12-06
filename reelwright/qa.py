@@ -42,8 +42,11 @@ def measure(path: Path, has_audio: bool) -> str:
     return r.stderr
 
 
-def signal_issues(log: str, duration: float, has_audio: bool) -> list[dict]:
+def signal_issues(log: str, duration: float, has_audio: bool, normalized: bool = False) -> list[dict]:
+    """normalized = Normalize loudness was on: a level still off then is the source's, never "turn it on"."""
     out = []
+    norm_fix = ("Normalize loudness is on: the source's levels are extreme; lower the music or effects, or check the voice."
+                if normalized else None)
     blacks = [(float(a), float(b)) for a, b in re.findall(r"black_start:\s*([\d.]+)\s+black_end:\s*([\d.]+)", log)]
     if blacks:
         a, b = max(blacks, key=lambda x: x[1] - x[0])
@@ -66,13 +69,13 @@ def signal_issues(log: str, duration: float, has_audio: bool) -> list[dict]:
     true_peak = _last(r"Peak:\s+(-?[\d.]+|-inf) dBFS", log)
     if peak is not None and peak >= -0.1:
         out.append(_issue("clipping", "warn", f"The audio clips (peaks at {peak:.1f} dBFS): it will sound distorted",
-                          "Lower the voice volume, or turn on Normalize loudness."))
+                          norm_fix or "Lower the voice volume, or turn on Normalize loudness."))
     elif true_peak is not None and true_peak > -1.0:
         out.append(_issue("true_peak", "warn", f"True peak {true_peak:.1f} dBTP (platforms want -1 or lower)",
-                          "Turn on Normalize loudness."))
+                          norm_fix or "Turn on Normalize loudness."))
     if lufs is not None and lufs > -60 and abs(lufs - TARGET_LUFS) > 2:
         out.append(_issue("loudness", "warn", f"Loudness {lufs:.1f} LUFS; the apps play at about {TARGET_LUFS:.0f}",
-                          "Turn on Normalize loudness (-14 LUFS)."))
+                          norm_fix or "Turn on Normalize loudness (-14 LUFS)."))
     return out
 
 
@@ -120,7 +123,7 @@ def safe_zones(clip: dict, W: int, H: int) -> list[dict]:
     # one probe word when captioned, so the card is placed clear of the caption band as in the render (media.card_place)
     ass = media.build_ass([{"s": 0.0, "e": 0.5, "w": "x"}] if e["captions"] else [], 0, 1, 1, (W, H), e["title_text"], True,
                           "#FFD400", bool(e["captions"]), e["caption_style"], e["caption_pos"],
-                          e["sticker_text"], e["sticker_pos"], None, media.seam(e), text_style=e, headline=hl, card=card)
+                          e["sticker_text"], media.sticker_spot(e), None, media.seam(e), text_style=e, headline=hl, card=card)
     st = {f[0][7:]: f for f in (line.split(",") for line in ass.splitlines() if line.startswith("Style: "))}
     boxes = ([("Captions", *_span(st["Cap"], 2, H))] if e["captions"] else []) + \
         ([("The title card", *_span(st["Title"], 1, H))] if str(e["title_text"]).strip() else []) + \
@@ -147,7 +150,8 @@ def lint(clip: dict, export_path: Path, platform: str | None = None, account: di
     """Every issue of a finished render; platform = only the issues that matter there (plus the general ones)."""
     path = Path(export_path)
     m = media.probe(path)
-    issues = signal_issues(measure(path, m["has_audio"]), m["duration"], m["has_audio"])
+    norm = bool({**media.DEFAULT_EDIT, **(clip.get("edit") or {})}["loudnorm"])
+    issues = signal_issues(measure(path, m["has_audio"]), m["duration"], m["has_audio"], norm)
     issues += limits(m["duration"], path.stat().st_size, m["height"] > m["width"], account)
     issues += safe_zones(clip, m["width"], m["height"])
     from . import assets

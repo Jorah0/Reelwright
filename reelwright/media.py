@@ -72,6 +72,11 @@ def kill_children() -> None:
 
 OUTPUT_SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350), "16:9": (1920, 1080)}
 
+# Normalize loudness: the YouTube/TikTok playback target (-14 LUFS, true peak -1.5). loudnorm alone can't lift audio whose
+# peaks already touch 0 dBFS (gunshots, shouting) without breaking its peak limit: -20 LUFS came out at -16. A gentle
+# compressor first (above -26 dBFS, 3:1, soft knee) evens those peaks; measured -14.0 to -14.3 from -36 to -11 LUFS sources.
+LOUDNORM = "acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11"
+
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".mts", ".ts", ".flv", ".wmv"}
 
 DEFAULT_EDIT = {
@@ -302,11 +307,19 @@ def face_detector(w: int, h: int):
     import cv2
 
     model = fetch_model("face_detection_yunet_2023mar.onnx", YUNET_URL, sha256=YUNET_SHA256)
+    # OpenCV 5 warns "setPreferableTarget ... not supported by the new graph engine" on every create: it runs on the CPU
+    # either way (pip OpenCV has no CUDA), so the warning is noise in the log
+    level = cv2.utils.logging.getLogLevel() if hasattr(cv2, "utils") else None
+    if level is not None:
+        cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
     try:
         return cv2.FaceDetectorYN.create(str(model), "", (w, h), 0.7)
     except cv2.error:
         model.unlink(missing_ok=True)  # unreadable model: fetch it fresh next time instead of failing forever
         raise
+    finally:
+        if level is not None:
+            cv2.utils.logging.setLogLevel(level)
 
 
 def face_center(src: Path, start: float, end: float, samples: int = 12) -> tuple[float, float, float, float] | None:
@@ -1023,7 +1036,7 @@ def build_filters(edit: dict, sw: int, sh: int, out_dur: float, has_subs: bool, 
             beep = f"sine=f=1000:r=48000,atrim=0:{out_dur:.3f},volume='if({on},2,0)':eval=frame"
     pre_af = list(af)
     if e["loudnorm"]:
-        af.append("loudnorm=I=-14:TP=-1.5:LRA=11")  # YouTube/TikTok playback loudness target
+        af.append(LOUDNORM)
     if fi > 0:
         af.append(f"afade=t=in:st=0:d={fi:.2f}")
     if fo > 0:
@@ -1639,7 +1652,7 @@ def build_ass(words: list[dict], start: float, end: float, speed: float, size: t
                 t0 = rel(w["s"])
                 t1 = rel(chunk[i + 1]["s"]) if i + 1 < len(chunk) else rel(w["e"]) + 0.15
                 when = f"{_ass_time(t0)},{_ass_time(min(t1, clip_len))}"
-                parts = [_cap_word(t, j == i, emph[j], hl, anim) for j, t in enumerate(texts)]
+                parts = [_cap_word(t, j == i, emph[j], hl, anim, style == "neon") for j, t in enumerate(texts)]
                 if anim == "reveal" and i + 1 < len(texts):  # the words still to come keep their place, unseen
                     body = " ".join(parts[:i + 1]) + "{\\alpha&HFF&} " + " ".join(parts[i + 1:])
                 else:
@@ -1662,20 +1675,31 @@ _PLAIN = {"because", "actually", "literally", "basically", "something", "anythin
           "through", "without", "another", "whatever", "already", "anyway", "honestly", "seriously"}
 
 
+def sticker_spot(e: dict) -> str:
+    """Where the sticker goes: its chosen spot, or the mirror corner when the corner cam already sits there."""
+    p = e.get("sticker_pos") or "top-right"
+    corner = {"top-left": "tl", "top-right": "tr", "bottom-left": "bl", "bottom-right": "br"}.get(p)
+    if e.get("layout") in ("pip", "blurcam") and corner and corner == (e.get("pip_corner") or "tr"):
+        return p.replace("left", "@").replace("right", "left").replace("@", "right")
+    return p
+
+
 def _keyword(w: str) -> bool:
     """Worth emphasising: a number, a SHOUTED word, or a long word that isn't filler."""
     t = re.sub(r"\W", "", w)
     return bool(t) and (any(ch.isdigit() for ch in t) or len(t) >= 3 and t.isupper() or len(t) >= 7 and t.lower() not in _PLAIN)
 
 
-def _cap_word(t: str, active: bool, emph: bool, hl: str, anim: str) -> str:
+def _cap_word(t: str, active: bool, emph: bool, hl: str, anim: str, neon: bool = False) -> str:
+    # neon outlines in the highlight colour: a word coloured hl gets a dark outline instead, or it vanishes into its glow
+    dark, glow = ("\\3c&H00000000&", f"\\3c{hl}") if neon else ("", "")
     if active and anim == "box":  # the box marks it; the text stays white
         return f"{{{EMPH}}}{t}{{\\fscx100\\fscy100}}" if emph else t
     if active:
         tags = CAP_ANIM.get(anim, "")
         reset = "\\fscx100\\fscy100" if tags else ""
-        return f"{{\\c{hl}{tags}}}{t}{{\\c&H00FFFFFF&{reset}}}"
-    return f"{{\\c{hl}{EMPH}}}{t}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}" if emph else t
+        return f"{{\\c{hl}{dark}{tags}}}{t}{{\\c&H00FFFFFF&{glow}{reset}}}"
+    return f"{{\\c{hl}{dark}{EMPH}}}{t}{{\\c&H00FFFFFF&{glow}\\fscx100\\fscy100}}" if emph else t
 
 
 def _box_line(texts: list[str], i: int, emph: list[bool]) -> str:

@@ -1069,6 +1069,7 @@ def local_status() -> dict:
             for d in _devices() if _live(d, now)]
     return {"enabled": s["remote_enabled"], "running": bool(_state["http"]), "port": s["remote_port"], "error": _state["error"],
             "ips": lan.local_ips(), "hostname": socket.gethostname(), "devices": devs, "dev_sim": bool(s["remote_dev_sim"]), "demo": config.DEMO,
+            "can_demo": not config.FROZEN,  # the .exe has no `demo` entry: the button could only fail there
             "rescan_notice": bool(s["notice_remote_rescan"])}  # the port moved (config.migrate_ports): pair phones again
 
 

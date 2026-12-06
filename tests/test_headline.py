@@ -159,7 +159,7 @@ def test_renders_without_a_headline_are_byte_identical():
         assert media.build_filters(edit, 1920, 1080, 10, True) == media.build_filters(edit, 1920, 1080, 10, True, headline=None)
     assert media.build_filters({"aspect": "9:16"}, 1920, 1080, 10, True)[0] == (
         "[0:v]crop=608:1080:656:0,scale=1080:1920,setsar=1,subtitles=captions.ass,format=yuv420p[v];"
-        "[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+        "[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
     a = media.build_ass(WORDS, 0, 10, 1, V, title="t", sticker="@me", pos="high")
     assert a == media.build_ass(WORDS, 0, 10, 1, V, title="t", sticker="@me", pos="high", headline=None)
     assert "\\q2" not in a and "\\p1" not in a

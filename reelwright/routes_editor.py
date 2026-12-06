@@ -36,14 +36,15 @@ def triage(project: str = "", new_only: bool = True, min_score: float | None = N
     return {"clips": cards, "total": len(clips)}
 
 
-TYPES = {"fcpxml": ("application/xml", "fcpxml"), "edl": ("text/plain", "edl"), "srt": ("text/plain", "srt")}
+TYPES = {"fcpxml": ("application/xml", "fcpxml"), "edl": ("text/plain", "edl"), "otio": ("application/json", "otio"),
+         "srt": ("text/plain", "srt")}
 
 
 def _download(tl: dict, fmt: str) -> Response:
     if fmt not in TYPES:
-        raise HTTPException(404, "Export as fcpxml, edl or srt.")
+        raise HTTPException(404, "Export as fcpxml, edl, otio or srt.")
     ctype, ext = TYPES[fmt]
-    body = {"fcpxml": nle.fcpxml, "edl": nle.edl, "srt": nle.srt}[fmt](tl)
+    body = {"fcpxml": nle.fcpxml, "edl": nle.edl, "otio": nle.otio, "srt": nle.srt}[fmt](tl)
     name = re.sub(r"[^\w .-]+", "_", tl["name"]).strip()[:80] or "timeline"
     ascii_name = re.sub(r"[^\w .-]+", "_", name, flags=re.ASCII).strip() or "timeline"  # headers are latin-1: UTF-8 rides in filename*
     return Response(body, media_type=f"{ctype}; charset=utf-8",

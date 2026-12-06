@@ -389,7 +389,7 @@ def _render_part(d: dict, proj: dict, g: list[tuple[float, float]], e: dict, wor
     cap_words = media.censor(words, bad) if bad else words
     if (e["captions"] and cap_words) or e["title_text"] or e["sticker_text"] or texts or headline or card:
         ass = media.build_ass(cap_words, start, end, speed, size, e["title_text"], s["caption_uppercase"], s["caption_color"],
-                              bool(e["captions"]), e["caption_style"], e["caption_pos"], e["sticker_text"], e["sticker_pos"],
+                              bool(e["captions"]), e["caption_style"], e["caption_pos"], e["sticker_text"], media.sticker_spot(e),
                               jump, media.seam(e), overlays=texts, text_style=e, headline=headline, anim=e["caption_anim"],
                               emphasis=bool(e["caption_emphasis"]), card=card)
     # each part seeks main and every angle to the same source start (an angle to start - its offset), as a clip does
@@ -405,7 +405,7 @@ def _join(parts: list[Path], out: Path, e: dict, music: Path | None, has_audio: 
     work = parts[0].parent
     (work / "parts.txt").write_text("".join(f"file '{p.name}'\n" for p in parts), "utf-8")
     args = [media.FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "parts.txt"]
-    af = "loudnorm=I=-14:TP=-1.5:LRA=11" if e["loudnorm"] else "anull"
+    af = media.LOUDNORM if e["loudnorm"] else "anull"
     if music:  # the parts fade the voice already; the music fades here, with the mix, after the loudness pass
         args += ["-stream_loop", "-1", "-i", str(music.resolve())]
         bed = f"[1:a]volume={float(e['music_volume']):.3f},atrim=0:{total:.3f},asetpts=PTS-STARTPTS"

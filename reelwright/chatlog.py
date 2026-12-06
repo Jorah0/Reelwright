@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from . import config, log
 
 HOST, PORT = "irc.chat.twitch.tv", 6697
-DIR = config.DATA / "chatlogs"  # ponytail: kept until deleted (≈1 MB per busy stream-hour); add to the space saver if it grows
+DIR = config.DATA / "chatlogs"  # ≈1 MB per busy stream-hour; the space saver prunes old ones (storage._prune_chatlogs)
 QUIET_S = 400  # Twitch PINGs about every 5 min: this long without any data means a dead connection
 _state: dict = {"thread": None, "stop": None, "channel": "", "connected": False, "error": "", "count": 0}
 LOGIN_RE = re.compile(r"[a-z0-9_]{3,25}")

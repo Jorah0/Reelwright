@@ -1,5 +1,6 @@
 """HTTP API + static UI. Bound to localhost only (it holds your API keys and social tokens)."""
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
@@ -28,7 +29,18 @@ VIDEO_EXT = media.VIDEO_EXT
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
 PORT = int(os.environ.get("REELWRIGHT_PORT", config.DEFAULT_PORT))  # desktop.main sets the port it picked
 
-app = FastAPI(title="Reelwright")
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app):
+    """Start-up, in order: the app's services, then the secrets vault, then quieter logs for dropped connections."""
+    _start()
+    vault.migrate()  # idempotent; every writer also seals, so its place against the other start-up work doesn't matter
+    log.quiet_connection_resets(asyncio.get_running_loop())  # here: the loop uvicorn serves on
+    yield
+
+
+app = FastAPI(title="Reelwright", lifespan=_lifespan)
 
 
 @app.exception_handler(RuntimeError)
@@ -108,7 +120,6 @@ async def no_stale_ui(request: Request, call_next):
     return _secure(resp)
 
 
-@app.on_event("startup")
 def _start():
     log.setup()
     log.event("app", "started")
@@ -126,11 +137,6 @@ def _start():
             step()
         except Exception:
             log.error("app", f"start-up step {name} failed")
-
-
-@app.on_event("startup")
-async def _quiet_resets():  # async: runs in the loop uvicorn serves on
-    log.quiet_connection_resets(asyncio.get_running_loop())
 
 
 def _migrate_ports():
@@ -277,6 +283,10 @@ def _check_ai_settings(patch: dict) -> None:
                     p["base_url"] = providers.check_url(p["base_url"].strip())
                 except ValueError as e:
                     raise HTTPException(400, str(e))
+            if "api_key" in p:  # pasted with a line break: it would land in the Authorization header
+                p["api_key"] = p["api_key"].strip()
+                if any(ord(ch) < 33 or ord(ch) == 127 for ch in p["api_key"]):
+                    raise HTTPException(400, f"The {name} API key has a space or a line break in it: paste just the key.")
             if "num_ctx" in p:
                 p["num_ctx"] = min(max(p["num_ctx"], 2048), 262144)
             out[name] = {**(saved.get(name) or {}), **p}
@@ -1697,6 +1707,9 @@ def cancel_job(jid: str):
     store.update("job", jid, fn=lambda j: j["status"] == "queued" and (hit.append(1), j.update(status="canceled", message="Canceled")))
     if not hit:
         raise HTTPException(409, "Only a queued job can be canceled: this one is already running or finished.")
+    if "prev_export" in (job := store.get("job", jid)):  # a queued render: the clip stops saying "Rendering…"
+        store.update("clip", job["clip_id"], fn=lambda c: (c.get("export") or {}).get("status") == "rendering"
+                     and c.update(export=job["prev_export"]))
     return {"ok": True}
 
 

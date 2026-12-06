@@ -36,13 +36,13 @@ def test_legacy_split_graph_is_byte_identical():
     assert g == ("[0:v]select='between(t,0.000,2.000)+between(t,3.000,8.000)',setpts=N/FRAME_RATE/TB,split[c][m];"
                  "[c]crop=538:346:1344:54,scale=1080:768:force_original_aspect_ratio=increase,crop=1080:768[top];"
                  "[m]crop=844:900:346:90,scale=1080:1152[bot];[top][bot]vstack,setsar=1,subtitles=captions.ass,format=yuv420p[v];"
-                 "[0:a]aselect='between(t,0.000,2.000)+between(t,3.000,8.000)',asetpts=N/SR/TB,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+                 "[0:a]aselect='between(t,0.000,2.000)+between(t,3.000,8.000)',asetpts=N/SR/TB,acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
 
 
 def test_single_graph_is_unchanged():
     assert media.build_filters({"aspect": "9:16"}, 1920, 1080, 10, True)[0] == (
         "[0:v]crop=608:1080:656:0,scale=1080:1920,setsar=1,subtitles=captions.ass,format=yuv420p[v];"
-        "[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+        "[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
 
 
 def test_legacy_clip_regions_keep_the_same_crops():

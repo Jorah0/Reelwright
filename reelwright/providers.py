@@ -22,8 +22,16 @@ def check_url(url) -> str:
     p = urlsplit(url if isinstance(url, str) else "")
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ValueError(f"Base URL must start with http:// or https:// (got {url!r}).")
-    if p.username or p.password:
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):  # a pasted space / line break / control char: refused now,
+        raise ValueError(f"The base URL has a space or an invisible character in it: {url!r}.")  # not deep inside httpx
+    if "@" in p.netloc:  # credentials, even an empty "http://@host"
         raise ValueError("Put the key in the API key field, not in the base URL.")
+    if any(not (ch.isalnum() or ch in ".-_:") for ch in p.hostname):  # letters (IDN too), digits, dots, IPv6 colons
+        raise ValueError(f"The base URL's host name isn't valid: {p.hostname!r}.")
+    try:
+        p.port  # noqa: B018  raises on a port that isn't a number from 0 to 65535
+    except ValueError:
+        raise ValueError(f"The base URL's port isn't a valid number: {url!r}.") from None
     return url.rstrip("/")
 
 
@@ -65,6 +73,19 @@ def ollama_models(base: str) -> list[dict]:
     return r.json().get("models") or []
 
 
+def _ollama_others(base: str, model: str) -> list[str] | None:
+    """Other models Ollama holds in memory, when ours isn't loaded yet (it waits for their GPU); None when ours is there or
+    Ollama can't say. Best effort: /api/ps is a 5 s look, never a reason to fail the call."""
+    try:
+        with httpx.Client(transport=TRANSPORT, timeout=5) as c:
+            loaded = [str(m.get("name") or m.get("model") or "") for m in c.get(f"{base}/api/ps").json().get("models") or []]
+    except Exception:
+        return None
+    if any(n in (model, f"{model}:latest") for n in loaded):
+        return None
+    return [n for n in loaded if n] or None
+
+
 def _parts(user) -> list[dict]:
     """ai._ask's user (str | content blocks | (context, task)) as one flat list of Anthropic-style blocks."""
     if isinstance(user, tuple):
@@ -88,7 +109,17 @@ def _ollama(cfg: dict, system: str, parts: list, schema, history: list) -> tuple
     body = {"model": cfg["model"], "messages": [{"role": "system", "content": system}, *msgs, *history],
             "format": schema.model_json_schema(), "stream": False,
             "options": {"num_ctx": int(cfg.get("num_ctx") or 16384)}}  # Ollama's small default context truncates transcripts
-    r = _post("Ollama", f"{base}/api/chat", body)
+    others = _ollama_others(base, cfg["model"])
+    if others:  # a model the user runs elsewhere (a big coder) holds the GPU: say so where the job's progress shows
+        from . import pipeline
+        pipeline.job_note(f"Loading {cfg['model']} in Ollama — it also holds {', '.join(others)}: this can wait for the GPU")
+    try:
+        r = _post("Ollama", f"{base}/api/chat", body)
+    except RuntimeError as e:
+        if others and "timed out" in str(e):
+            raise RuntimeError(f"Ollama timed out loading {cfg['model']} while it held {', '.join(others)}: unload it "
+                               f"(ollama stop {others[0]}) or pick a smaller model.") from None
+        raise
     if r.get("prompt_eval_count", 0) >= body["options"]["num_ctx"] - 64:  # Ollama silently drops the start of the prompt
         log.event("ai", f"Ollama prompt filled the {body['options']['num_ctx']}-token context; raise Context in Settings → AI")
     return (r.get("message") or {}).get("content") or "", {"input_tokens": r.get("prompt_eval_count", 0),

@@ -1,6 +1,7 @@
 """Background jobs: import → analyze → find clips → render → publish, plus the scheduler, Autopilot,
 streaming-channel sources (Twitch / Kick / YouTube / any yt-dlp URL), virality analysis and style-profile training."""
 import contextlib
+import contextvars
 import functools
 import json
 import os
@@ -341,6 +342,7 @@ def _run(jid: str):
         if not job:
             return
     store.update("job", jid, {"status": "running", "started": time.time()})
+    token = JOB.set(jid)
     try:
         HANDLERS[job["kind"]](job)
         store.update("job", jid, {"status": "done", "progress": 1.0, "finished": time.time()},
@@ -350,7 +352,17 @@ def _run(jid: str):
         store.update("job", jid, {"status": "failed", "error": str(e), "message": "Failed", "finished": time.time()})
         FAIL_HOOKS.get(job["kind"], lambda j, e: None)(job, str(e))
     finally:
+        JOB.reset(token)
         _progress_at.pop(jid, None)
+
+
+JOB: contextvars.ContextVar[str | None] = contextvars.ContextVar("job", default=None)  # the job this thread is running
+
+
+def job_note(msg: str):
+    """Say what the running job is waiting on (e.g. a GPU another app holds), where its progress message shows."""
+    if jid := JOB.get():
+        store.update("job", jid, {"message": msg[:200]})
 
 
 def _wait_for_storage(job: dict) -> dict | None:
@@ -513,6 +525,8 @@ def _detect_type(pid: str, src, dur: float, signals: dict | None, segs: list | N
 
     def keep_user(doc):  # the creator may have picked a type while the call ran: theirs wins
         if (doc.get("video_type") or {}).get("source") != "user":
+            if vt.get("language") in (None, "", "unknown") and doc.get("language"):
+                vt["language"] = doc["language"]  # the keyword heuristic can't tell; Whisper already heard it
             doc["video_type"] = vt
     return (store.update("project", pid, fn=keep_user) or {}).get("video_type") or vt
 
@@ -704,6 +718,8 @@ def _find(pid: str, query: str, job: dict | None = None, count: int | None = Non
         found = [{"start": 0.0, "end": dur, "score": 50, "title": proj["name"][:70], "hook": "", "reason": "Whole clip.", "hashtags": []}]
     if whole:  # the AI's title/hook, but never trimmed: it's the creator's finished short
         found = [{**found[0], "start": 0.0, "end": dur}]
+    if segs and not short and (used_ai or not query):  # sponsor reads, "brb", intros and outros are never the moment
+        found = context.skip_filler(found, segs, lo_len if used_ai else clip_min)
     if segs and not short and (used_ai or not query) and s.get("context_guard", True):  # a pick opening mid-story ("he…",
         found = ai._dedupe(context.guard(found, segs, hi_len if used_ai else clip_max, signals))  # "and then…") starts at
         # its setup; two picks that reached back to the same setup keep only the better one
@@ -904,7 +920,7 @@ def _render_clip(clip: dict, prog) -> str:
     if (e["captions"] and cap_words) or e["title_text"] or e["sticker_text"] or texts or headline or card:
         ass = media.build_ass(cap_words, clip["start"], clip["end"], float(e["speed"]), size, e["title_text"], s["caption_uppercase"],
                               s["caption_color"], bool(e["captions"]), e["caption_style"], e["caption_pos"], e["sticker_text"],
-                              e["sticker_pos"], keeps, media.seam(e),
+                              media.sticker_spot(e), keeps, media.seam(e),
                               overlays=texts, text_style=e, headline=headline, anim=e["caption_anim"],
                               emphasis=bool(e["caption_emphasis"]), card=card)
     music = (pdir(pid) / e["music"]).resolve() if e["music"] else None
@@ -1026,7 +1042,11 @@ def request_export(clip_id: str) -> dict:
     rev = clip.get("rev")
     running = [j for j in store.find("job", clip_id=clip_id, kind="export")
                if j["status"] == "queued" or (j["status"] == "running" and j.get("rev") == rev)]
-    return running[0] if running else submit("export", clip_id=clip_id)
+    if running:
+        return running[0]
+    if clip:  # rendering from the moment it's queued: Studio polls while it says so (the job may start minutes later)
+        store.update("clip", clip_id, {"export": {"status": "rendering", "rev": rev, "progress": 0}})
+    return submit("export", clip_id=clip_id, prev_export=clip.get("export"))  # a cancel while queued puts it back
 
 
 def make_montage(pid: str, clip_ids: list[str], title: str) -> dict:

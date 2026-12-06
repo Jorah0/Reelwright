@@ -279,6 +279,25 @@ def test_auto_update_runs_when_older_than_60_days_at_most_once_a_day_and_obeys_t
     assert deps.auto_update_ytdlp() and queued == ["ytdlp", "ytdlp"]
 
 
+def test_auto_update_never_runs_in_the_demo_sandbox(monkeypatch, data):
+    """The demo (and scripts/mobile_test.py through it) runs on a fresh temporary data folder: its once-a-day stamp was always
+    new, so every run pip-upgraded yt-dlp in the developer's own Python."""
+    monkeypatch.setattr(deps, "queue_job", lambda a: pytest.fail("queued an update in the demo"))
+    monkeypatch.setattr(deps, "ytdlp_version", lambda: "2020.01.01")
+    monkeypatch.setattr(config, "DEMO", True)
+    assert not deps.auto_update_ytdlp()
+
+
+def test_a_package_older_than_its_pin_counts_as_missing(monkeypatch):
+    real = deps.importlib.metadata.version
+    monkeypatch.setattr(deps.importlib.metadata, "version", lambda n: "0.100.0" if n == "fastapi" else real(n))
+    assert deps.missing_requirements() == [next(r for r in deps.runtime_requirements(
+        (ROOT / "requirements.txt").read_text("utf-8")) if r.startswith("fastapi"))]
+    assert deps.meets("segno==1.6.6", "1.6.6") and not deps.meets("segno==1.6.6", "1.6.7")
+    assert deps.meets("fastapi>=0.136,<1", "0.136.2") and not deps.meets("fastapi>=0.136,<1", "1.0.0")
+    assert deps.meets("yt-dlp>=2026.6.9", "2026.11.23") and not deps.meets("pydantic>=2.13,<3", "2.9.1")
+
+
 def test_auto_update_setting_defaults_on():
     assert config.DEFAULTS["auto_update_ytdlp"] is True
 

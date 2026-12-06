@@ -3,6 +3,11 @@
 
 // ---------- utilities ----------
 const $ = (s, el = document) => el.querySelector(s);
+// a paused <video> fires "pause" while its view is being replaced: only label a play button that is still there
+const playLabel = (t) => { const b = $("[data-act=play]"); if (b) b.textContent = t; };
+// where the sticker goes: the mirror corner when the corner cam already sits there (media.sticker_spot)
+const stickerPos = (e) => { const p = e.sticker_pos || "top-right", c = { "top-left": "tl", "top-right": "tr", "bottom-left": "bl", "bottom-right": "br" }[p];
+  return ["pip", "blurcam"].includes(e.layout) && c && c === (e.pip_corner || "tr") ? p.replace("left", "@").replace("right", "left").replace("@", "right") : p; };
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const view = $("#view");
@@ -322,7 +327,7 @@ function hlRender(el, sp, L, s) {
   const txt = `<div class="hl-txt${L.left ? " left" : ""}" style="left:${px(L.left ? L.tx : x)};top:${px(y)};width:${px(L.left ? x + w - L.tx : w)};height:${px(h)}"><span>${L.lines.map(esc).join("<br>")}</span></div>`;
   const band = L.band ? `<div class="hl-band" style="left:0;right:0;top:${px(L.band[0])};height:${px(L.band[1])}"></div>` : "";
   el.innerHTML = `${band}<div class="hl-g" style="transform-origin:${px(x + w / 2)} ${px(y + h / 2)};${sp.tilt ? `transform:rotate(${-sp.tilt}deg)` : ""}">${bar}${kick}${txt}</div>`;
-  // ASS s is the full line cell; CSS font-size the em box (smaller), so ~0.72 of it (measured against a render) draws the same glyph size as the render
+  // ASS \fs is the full line cell; CSS font-size the em box (smaller), so ~0.72 of it (measured against a render) draws the same glyph size as the render
   styleText($(".hl-txt span", el), { font: sp.font, size: L.fs * 0.72, weight: sp.weight, color: sp.color, outline: sp.outline * L.k, outline_color: sp.outline_color, shadow: sp.shadow * L.k, spacing: sp.spacing * L.k }, s);
   if (sp.glow) $(".hl-txt span", el).style.textShadow = `0 0 ${px(sp.glow * 2)} ${hexOr(sp.outline_color, "#ffffff")}`;
   if (kb) styleText($(".hl-kick span", el), { font: sp.kicker_font, size: L.kfs * 0.72, weight: "bold", color: sp.kicker_color, outline: sp.kicker_bg ? 0 : Math.max(sp.outline, 2) * L.k, outline_color: sp.outline_color, shadow: sp.kicker_bg ? 0 : 2 * L.k, spacing: 0 }, s);
@@ -743,7 +748,7 @@ function apAccounts(ap) {
 }
 function apForm(ap, withToggle = true) {
   return `
-  ${withToggle ? `<div class="row"><h2 class="grow" style="margin:0">⚡ Autopilot</h2><label class="switch"><input type="checkbox" id="ap-enabled" ${ap.enabled ? "checked" : ""}></label></div>
+  ${withToggle ? `<div class="row"><h2 class="grow" style="margin:0">⚡ Autopilot</h2><label class="switch"><input type="checkbox" id="ap-enabled" aria-label="Autopilot on" ${ap.enabled ? "checked" : ""}></label></div>
   <p class="muted" style="margin:6px 0 14px;font-size:12.5px">When the scan finishes, the top clips are rendered and scheduled to your channels automatically.</p>` : ""}
   <div class="ap-body stack">
     ${apAccounts(ap)}
@@ -1275,7 +1280,7 @@ function Editor(pid) {
         </div>
         <div class="timeline"><div class="tl-tip" id="tl-tip" hidden></div>
           <div class="tl-scroll" id="tls"><div class="tl-inner" id="tli"><div class="tl-sprite" id="spr"></div><canvas id="cv"></canvas></div></div>
-          <div class="tl-foot"><span>Zoom</span><button class="btn xs" data-act="zout" title="Zoom out (Ctrl+wheel)">−</button><input type="range" id="zoom" min="1" max="40" step="0.5" value="${E.zoom}" style="width:min(160px,30vw)"><button class="btn xs" data-act="zin" title="Zoom in (Ctrl+wheel)">+</button>
+          <div class="tl-foot"><span>Zoom</span><button class="btn xs" data-act="zout" title="Zoom out (Ctrl+wheel)">−</button><input type="range" id="zoom" aria-label="Timeline zoom" min="1" max="40" step="0.5" value="${E.zoom}" style="width:min(160px,30vw)"><button class="btn xs" data-act="zin" title="Zoom in (Ctrl+wheel)">+</button>
             <span class="grow"></span><span>Drag clip edges to trim · click to seek · <span class="kbd">←</span><span class="kbd">→</span> nudge · <span class="kbd">[</span><span class="kbd">]</span> jump to clip</span></div>
         </div>
       </div>
@@ -1301,8 +1306,8 @@ function Editor(pid) {
     ro?.disconnect();
     if (video) {
       video.addEventListener("loadedmetadata", () => { sizeTimeline(); applyPreview(); });
-      video.addEventListener("play", () => { $("[data-act=play]").textContent = "❚❚"; tick(); });
-      video.addEventListener("pause", () => { $("[data-act=play]").textContent = "▶"; onTime(); });
+      video.addEventListener("play", () => { playLabel("❚❚"); tick(); });
+      video.addEventListener("pause", () => { playLabel("▶"); onTime(); });
       video.addEventListener("seeked", onTime);
       ro = new ResizeObserver(() => { applyPreview(); sizeTimeline(); });
       ro.observe($(".player")); ro.observe($("#tls"));
@@ -1391,7 +1396,7 @@ function Editor(pid) {
     (cam.hidden ? box : cam).append(sp); // in split layout the top (facecam) panel is the top of the output frame
     if (e?.sticker_text) {
       styleText(sp, ts("sticker"), scale); sp.style.background = S.settings?.caption_color || "#FFD400";
-      const pos = e.sticker_pos || "top-right";
+      const pos = stickerPos(e);
       Object.assign(sp.style, { top: pos.startsWith("top") ? "5%" : "", bottom: pos.startsWith("bottom") ? "5%" : "",
         left: pos.endsWith("left") ? "4%" : pos.endsWith("center") ? "50%" : "", right: pos.endsWith("right") ? "4%" : "",
         transform: pos.endsWith("center") ? "translateX(-50%)" : "" });
@@ -2237,7 +2242,7 @@ function pickAngleFile(pid, done) {
 
 // NLE export (routes_editor.py): the timeline for Resolve / Final Cut (FCPXML), Premiere (EDL) and its captions (SRT)
 const nleLinks = (base) => `<span class="nle-dl" title="Download the edit as a timeline for another editor: source file, in/out points, cuts, markers">Timeline:
-  ${[["fcpxml", "FCPXML"], ["edl", "EDL"], ["srt", "SRT"]].map(([f, l]) => `<a class="btn xs ghost" href="${base}/nle/${f}" download>${l}</a>`).join("")}</span>`;
+  ${[["fcpxml", "FCPXML"], ["edl", "EDL"], ["otio", "OTIO"], ["srt", "SRT"]].map(([f, l]) => `<a class="btn xs ghost" href="${base}/nle/${f}" download>${l}</a>`).join("")}</span>`;
 
 // ---------- tool panels (static/panel.js): remembered per editor in localStorage, and in the store so a reinstall keeps them ----------
 const UIL = { saved: null };
@@ -2610,8 +2615,8 @@ function Studio(cid) {
     $("#st-tladd").onchange = (e) => { const v = e.target.value; e.target.value = ""; if (v) tlAdd(v); };
     $("#st-snap").onchange = (e) => { TP.snap = e.target.checked; saveTP(); };
     video.addEventListener("loadedmetadata", () => { seek(c().start); });
-    video.addEventListener("play", () => { $("[data-act=play]").textContent = "❚❚"; });
-    video.addEventListener("pause", () => { $("[data-act=play]").textContent = "▶"; T.sounds.forEach((au) => au.pause()); });
+    video.addEventListener("play", () => { playLabel("❚❚"); });
+    video.addEventListener("pause", () => { playLabel("▶"); T.sounds.forEach((au) => au.pause()); });
     bindFrame(); bindTimeline(); bindResize(); bindDrop(); loadKeeps();
     bindBoxes(ov, () => (!multiOn() || T.tmode === "target" ? null : T.mode === "source" ? regs() : layE().layout === "free" ? freeOuts() : null),
       (i, b) => (T.mode === "source" ? Object.assign(regs()[i], b) : (regs()[i].out = b)));
@@ -3771,7 +3776,7 @@ function Studio(cid) {
   function renderPanel() {
     const k = c(), e = k.edit;
     $("#st-panel").innerHTML = `
-      <div class="sec"><input type="text" id="st-title" value="${esc(k.title)}" style="font-weight:600">
+      <div class="sec"><input type="text" id="st-title" aria-label="Clip title" value="${esc(k.title)}" style="font-weight:600">
         <div class="muted" style="font-size:12px">Output ${esc(e.aspect === "source" ? "original frame" : e.aspect)}${e.fit === "blur" && e.layout === "single" && e.aspect !== "source" ? " · fit + blur (preview shows the crop)" : ""}</div></div>
       <div class="sec tl-sel" id="st-sel" aria-live="polite"></div>
       <div class="sec" id="st-layout" data-tool="layout"></div>
@@ -3810,7 +3815,7 @@ function Studio(cid) {
         <input type="text" id="st-aq" placeholder="Search by name or tag" value="${esc(T.aq)}">
         <div class="st-lib" id="st-libl"></div>
         <details><summary class="muted" style="font-size:12px;cursor:pointer">Upload media</summary>
-          <form id="st-up" class="stack" style="gap:6px;margin-top:8px"><input type="file" id="st-upf" accept="image/*,video/*,audio/*,.apng,.webm,.ttf,.otf" multiple required>
+          <form id="st-up" class="stack" style="gap:6px;margin-top:8px"><input type="file" id="st-upf" aria-label="Files to add to the clip" accept="image/*,video/*,audio/*,.apng,.webm,.ttf,.otf" multiple required>
             <label class="muted" style="font-size:12px">or a folder <input type="file" id="st-upd" webkitdirectory></label>
             <label class="muted" style="font-size:12px"><input type="checkbox" id="st-upl"> Even out the loudness of sounds</label>
             <input type="text" id="st-upn" placeholder="Name (optional)"><input type="text" id="st-upt" placeholder="Tags, comma separated"><button class="btn sm">Upload</button></form></details>
@@ -5440,6 +5445,7 @@ function aiCardWire(s) {
   const loadModels = async () => {
     $("#ol-note").textContent = "Looking for Ollama models…";
     const res = await api("/api/ai/ollama/models").catch((e) => ({ models: [], error: e.message }));
+    if (!$("#ol-model")) return;  // Settings was left while Ollama was being asked (a 2 s look when it isn't running)
     const cur = $("#ol-model").value;
     $("#ol-model").innerHTML = `<option value="">— pick a model —</option>` + res.models.map((m) => `<option value="${esc(m.name)}" ${m.name === cur ? "selected" : ""}>${esc(m.name)}${m.size ? ` · ${esc(m.size)}` : ""}${m.vision ? " · vision" : ""}</option>`).join("")
       + (cur && !res.models.some((m) => m.name === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)} (not installed)</option>` : "");
@@ -5879,7 +5885,7 @@ function LongForm(lid) {
           <button class="btn xs" data-act="chapter-here" title="Add a chapter at the playhead">＋ Chapter</button>
         </div>
         <div class="timeline"><div class="tl-scroll" id="lf-scroll"><div class="lf-track" id="lf-track"></div></div>
-          <div class="tl-foot"><span>Zoom</span><input type="range" id="lf-zoom" min="1" max="60" step="0.5" value="${L.zoom}" style="width:min(160px,30vw)">
+          <div class="tl-foot"><span>Zoom</span><input type="range" id="lf-zoom" aria-label="Timeline zoom" min="1" max="60" step="0.5" value="${L.zoom}" style="width:min(160px,30vw)">
             <span class="grow"></span><span>Drag a segment to reorder · drag its edges to trim · click to seek · <span class="kbd">Space</span> play</span></div></div>
       </div>
       <div class="panel"><div class="tabs">${[["segments", "Segments"], ["chapters", "Chapters"], ["style", "Style"], ["overlays", "Overlays"], ["ai", "AI"], ["publish", "Render & post"]]
@@ -5887,8 +5893,8 @@ function LongForm(lid) {
     video = $("#vid");
     if (video) {
       video.addEventListener("loadedmetadata", () => { applyPreview(); seekSeq(L.t); });
-      video.addEventListener("play", () => { $("[data-act=play]").textContent = "❚❚"; L.cur = segAt(L.t); if (!inSeg()) seekSeq(L.t); tick(); });
-      video.addEventListener("pause", () => { $("[data-act=play]").textContent = "▶"; });
+      video.addEventListener("play", () => { playLabel("❚❚"); L.cur = segAt(L.t); if (!inSeg()) seekSeq(L.t); tick(); });
+      video.addEventListener("pause", () => { playLabel("▶"); });
       video.addEventListener("seeked", () => { L.seeking = false; paint(); });
       new ResizeObserver(() => { applyPreview(); paintTimeline(); }).observe($(".player"));
     }
@@ -5932,8 +5938,9 @@ function LongForm(lid) {
     cp.style.background = e.caption_style === "boxed" ? "#0009" : "";
     const tp = $("#tprev"); styleText(tp, ts("title"), scale); tp.textContent = e.title_text || "";
     const sp = $("#sprev"); styleText(sp, ts("sticker"), scale); sp.textContent = e.sticker_text || ""; sp.hidden = !e.sticker_text;
-    if (e.sticker_text) Object.assign(sp.style, { background: S.settings?.caption_color || "#FFD400", top: e.sticker_pos.startsWith("top") ? "5%" : "", bottom: e.sticker_pos.startsWith("bottom") ? "5%" : "",
-      left: e.sticker_pos.endsWith("left") ? "4%" : e.sticker_pos.endsWith("center") ? "50%" : "", right: e.sticker_pos.endsWith("right") ? "4%" : "", transform: e.sticker_pos.endsWith("center") ? "translateX(-50%)" : "" });
+    const spos = stickerPos(e);
+    if (e.sticker_text) Object.assign(sp.style, { background: S.settings?.caption_color || "#FFD400", top: spos.startsWith("top") ? "5%" : "", bottom: spos.startsWith("bottom") ? "5%" : "",
+      left: spos.endsWith("left") ? "4%" : spos.endsWith("center") ? "50%" : "", right: spos.endsWith("right") ? "4%" : "", transform: spos.endsWith("center") ? "translateX(-50%)" : "" });
     paint();
   }
   function paintCaption() {
@@ -6230,8 +6237,8 @@ function phoneRemoteCard() {
         <div class="stack" style="gap:8px;margin-top:8px">
           <label class="row" style="gap:8px"><input type="checkbox" id="pr-sim" ${st.dev_sim ? "checked" : ""}> <span>Phone simulator (pairs itself from this PC only; never reachable from the network)</span></label>
           <div class="row wrap"><button class="btn sm" id="pr-sim-open" ${st.dev_sim && st.running ? "" : "disabled"}>📱 Open phone simulator</button>
-            <button class="btn sm" id="pr-demo" title="A separate copy of Reelwright with sample projects and sandbox accounts: nothing is ever posted">🧪 Start a demo sandbox</button></div>
-          <span class="dim">The simulator shows the real phone app at iPhone, Pixel and tablet sizes${st.running ? "" : " (turn the phone remote on first)"}. The demo sandbox runs apart from your library, in its own window.</span></div></details>`;
+            ${st.can_demo ? `<button class="btn sm" id="pr-demo" title="A separate copy of Reelwright with sample projects and sandbox accounts: nothing is ever posted">🧪 Start a demo sandbox</button>` : ""}</div>
+          <span class="dim">The simulator shows the real phone app at iPhone, Pixel and tablet sizes${st.running ? "" : " (turn the phone remote on first)"}.${st.can_demo ? " The demo sandbox runs apart from your library, in its own window." : ""}</span></div></details>`;
   };
   const load = async () => {
     const was = pending;
@@ -6451,7 +6458,7 @@ function liveCards() {
       <ol class="list" style="font-size:12.5px;margin:0"><li>In Claude Desktop: <b>Settings → Developer → Edit Config</b> (opens <span class="mono">%APPDATA%\\Claude\\claude_desktop_config.json</span>).</li>
         <li>Paste this in (if the file already has <span class="mono">"mcpServers"</span>, add just the <span class="mono">"reelwright"</span> entry), save, and restart Claude Desktop.</li>
         <li>Keep Reelwright open: Claude reaches it on this PC only.</li></ol>
-      <textarea readonly class="mono" rows="${json.split("\n").length}" style="width:100%;font-size:12px">${esc(json)}</textarea>
+      <textarea readonly aria-label="MCP server configuration" class="mono" rows="${json.split("\n").length}" style="width:100%;font-size:12px">${esc(json)}</textarea>
       <div><button class="btn sm" id="mcp-copy">Copy</button></div>`;
     $("#mcp-copy", mc).onclick = async () => { await navigator.clipboard.writeText(json); toast("Copied.", "ok"); };
   }).catch((err) => { mc.innerHTML = `<h2 style="margin:0">Claude Desktop (MCP)</h2><span class="dim">${esc(err.message)}</span>`; });
@@ -6693,8 +6700,10 @@ function Models() {
   // ---------- This PC: hardware profile ----------
   async function hardwareTab() {
     const r = await api("/api/models/hardware"), p = r.profile;
+    const tab = $("#mtab");
+    if (!tab) return; // the dialog closed while the reply was on its way
     const prow = (x, on) => `<div class="row" style="gap:8px;margin-bottom:6px"><input type="radio" name="hw-act" ${on ? "checked" : ""}><input data-pn value="${esc(x.name)}"><label>reserve <input data-pr type="number" step="0.5" min="0" style="width:70px" value="${+x.reserve_gib}"> GiB</label><button class="btn sm" data-del>✕</button></div>`;
-    $("#mtab").innerHTML = `<div class="stack">
+    tab.innerHTML = `<div class="stack">
       <div class="card"><h3 style="margin:0 0 6px">GPUs <span class="dim" style="font-size:12px;font-weight:400">read ${when(new Date(p.at * 1000).toISOString())}${p.stale ? " · stale" : ""} · driver ${esc(p.driver || "—")}</span></h3>
         ${p.gpus.length ? `<table><thead><tr><th>GPU</th><th>Total</th><th>Used</th><th>Free</th><th>Budget (${esc(p.name)}, −${p.reserve_gib} GiB)</th></tr></thead><tbody>${p.gpus.map((g) => `<tr><td>${g.index}: ${esc(g.name)}</td><td>${g.total_gib.toFixed(1)} GiB</td><td>${g.used_gib.toFixed(1)}</td><td>${g.free_gib.toFixed(1)}</td><td><b>${g.budget_gib.toFixed(1)} GiB</b></td></tr>`).join("")}</tbody></table>`
           : `<p class="dim">${p.telemetry === "denied" ? "GPU telemetry was denied (nvidia-smi refused): fits show as unknown." : "No NVIDIA GPU reading (nvidia-smi not found): fits show as unknown."}</p>`}
@@ -6775,7 +6784,7 @@ function ModelLab() {
     <div id="ml-ds">${ds ? dsView(ds) : st.dataset ? `<span class="dim">Last build ${esc(st.dataset.id.slice(0, 12))}: ${st.dataset.counts.sft} examples</span>` : ""}</div>
     <h3 style="margin:10px 0 4px;font-size:14px">Claude as teacher</h3>
     <p class="muted" style="font-size:12.5px;margin:0">Claude labels confirmed projects through the app's own clip finder (paid; your own picks always win).</p>
-    <select id="ml-tproj" multiple size="3" style="width:100%">${st.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
+    <select id="ml-tproj" aria-label="Projects for Claude to label" multiple size="3" style="width:100%">${st.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
     <div><button class="btn sm" id="ml-teach">Estimate cost…</button></div>`;
   const dsView = (b) => `<div style="font-size:13px">Dataset <b>${esc(b.hash.slice(0, 12))}</b>: ${b.counts.sft} examples (train ${b.counts.train} / dev ${b.counts.dev} / test ${b.counts.test}) · find ${b.counts.by_task.find}, judge ${b.counts.by_task.judge}, meta ${b.counts.by_task.meta} · ${b.counts.dpo} DPO pairs · ${b.counts.teacher} teacher${b.stats ? ` · ${b.stats.excluded_examples} excluded, ${b.stats.deleted_clips_skipped} deleted clips left out` : ""}</div>
     ${b.note ? `<div class="muted" style="font-size:12.5px">${esc(b.note)}</div>` : ""}
