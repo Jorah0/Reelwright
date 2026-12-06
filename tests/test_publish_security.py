@@ -188,7 +188,7 @@ def test_backups_stay_while_a_file_could_not_be_sealed(files, monkeypatch):
 def test_secrets_never_reach_public_settings_or_the_accounts_api(files):
     config.save({**PLAIN})
     accounts.add("youtube", name="Ch", token={"token": "a", "refresh_token": "YTREFRESHPLAIN"})
-    accounts.add("tiktok", name="T", access_token="TTACCESSPLAIN", refresh_token="x")
+    accounts.add("tiktok", name="T", access_token="TTACCESSPLAIN", refresh_token="x")  # secret-scan: fake
     platforms.tiktok_set_app("ck", "TTAPPSECRETPLAIN")
     from reelwright import server
     blob = json.dumps([config.public(), server.connections(), vault.status(), [accounts.public(a) for a in accounts.all_accounts()]])

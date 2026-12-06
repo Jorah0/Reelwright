@@ -156,7 +156,7 @@ def test_obs_restart_reconnects_and_keeps_the_recording_being_followed(made, fak
 
 
 def test_wrong_password_says_so_and_retries_slowly(made, waits):
-    f = FakeOBS(password="the-real-one").start()
+    f = FakeOBS(password="the-real-one").start()  # secret-scan: fake
     try:
         cid = conn(made, f.port)  # sealed PASSWORD, which this OBS doesn't accept
         obs.reconcile()
@@ -204,7 +204,7 @@ def test_password_sealed_at_rest_and_never_in_api_output(made, monkeypatch):
 
     from reelwright.server import PORT, app
     c = TestClient(app, base_url=f"http://127.0.0.1:{PORT}")
-    secret = "s3cret-obs-pass"
+    secret = "s3cret-obs-pass"  # secret-scan: fake
     r = c.post("/api/obs", json={"host": "127.0.0.1", "password": secret, "enabled": False})
     assert r.status_code == 200
     cid = r.json()["id"]
@@ -216,7 +216,7 @@ def test_password_sealed_at_rest_and_never_in_api_output(made, monkeypatch):
     for out in (r.text, r2.text, c.get("/api/obs").text, c.get("/api/connections").text):
         assert secret not in out and raw not in out and '"password"' not in out
     # migration: a plain-text password saved by an older Reelwright is sealed by the vault's start-up pass
-    old = conn(made, 1, password="plain-old", enabled=False)
+    old = conn(made, 1, password="plain-old", enabled=False)  # secret-scan: fake
     obs.reseal()
     assert obs.password(store.get("obs", old)) == "plain-old"
     assert vault.is_sealed(store.get("obs", old)["password"]) or not vault.on()

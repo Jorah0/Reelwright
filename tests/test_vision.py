@@ -9,6 +9,7 @@ os.environ["REELWRIGHT_DATA"] = os.environ.get("REELWRIGHT_DATA") or tempfile.mk
 import pytest  # noqa: E402
 
 from reelwright import ai, config, learn, media, vision  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 
 def _synthetic(path, dur=30):
@@ -18,7 +19,7 @@ def _synthetic(path, dur=30):
                     *lav(f"color=c=white:s=320x240:r=10:d={dur}"), *lav(f"color=c=yellow:s=80x80:r=10:d={dur}"),
                     "-filter_complex", "[0][1]overlay=enable='between(t,10,10.6)'[a];"
                     "[a][2]overlay=x='mod(t*500,240)':y='mod(t*300,160)':enable='between(t,20,23)'",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-t", str(dur), str(path)], check=True)
+                    "-c:v", H264, "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-t", str(dur), str(path)], check=True)
     return path
 
 

@@ -1,9 +1,12 @@
-"""One command to check a change before calling it done:  python scripts/verify.py
+"""One command to check a change before calling it done:  python scripts/verify.py [--full]
 
-Byte-compiles every module, syntax-checks the UI JavaScript (needs node), lints with ruff when installed,
-then runs the test suite. Exits non-zero on the first failing step and says which one.
+Byte-compiles every module, scans for committed secrets, syntax-checks the UI JavaScript (needs node), lints with ruff
+when installed, then runs the test suite. --full also drives the phone app end to end (scripts/mobile_test.py, needs
+Playwright): use it for UI, remote or phone work. Exits non-zero on the first failing step and says which one. A step
+whose tool is missing is reported as skipped, never as a pass.
 """
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -45,15 +48,24 @@ def fingerprint() -> str:
     return h.hexdigest()
 
 
-def main() -> int:
-    steps = [
+def steps(full: bool = False) -> list[tuple[str, list[str], bool]]:
+    out = [
         ("compile", [sys.executable, "-m", "compileall", "-q", "reelwright", "scripts", "tests"], True),
+        ("secret scan", [sys.executable, "scripts/secret_scan.py"], True),
         ("ui syntax", ["node", "--check", "reelwright/static/app.js"], False),
         ("lint", ["ruff", "check", "--select", "E9,F63,F7,F82,F401,F811,F841", "reelwright", "tests"], False),
         ("tests", [sys.executable, "-m", "pytest", "-q", "tests"], True),
     ]
-    tree, skipped = fingerprint(), [name for name, cmd, _ in steps if cmd[0] != sys.executable and not shutil.which(cmd[0])]
-    for name, cmd, required in steps:
+    if full:  # playwright missing: the step names a command that isn't there, so it is reported skipped
+        e2e = importlib.util.find_spec("playwright") is not None
+        out.append(("phone app e2e", [sys.executable if e2e else "playwright", "scripts/mobile_test.py"], False))
+    return out
+
+
+def main(argv: list[str]) -> int:
+    steps_ = steps("--full" in argv)
+    tree, skipped = fingerprint(), [name for name, cmd, _ in steps_ if cmd[0] != sys.executable and not shutil.which(cmd[0])]
+    for name, cmd, required in steps_:
         if not step(name, cmd, required):
             print(f"\nVERIFY FAILED at: {name}")
             return 1
@@ -65,4 +77,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

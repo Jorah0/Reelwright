@@ -15,6 +15,7 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from reelwright import config, media, nle, pipeline, server, store  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 STATIC = Path(server.__file__).parent / "static"
 def _client():
@@ -87,7 +88,7 @@ def _need_ffmpeg():
 def _source(pid):
     out = pipeline.pdir(pid) / "source.mp4"
     subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=12:size=320x240:rate=30",
-                    "-f", "lavfi", "-i", "sine=f=300:duration=12", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                    "-f", "lavfi", "-i", "sine=f=300:duration=12", "-c:v", H264, "-pix_fmt", "yuv420p", "-c:a", "aac",
                     "-shortest", str(out)], check=True)
     return out
 

@@ -54,7 +54,7 @@ def test_each_theme_draws_its_headline(tid):
     if th["bar2"]:
         assert any("\\clip(" in x for x in bars)  # gradient bands clipped to the rounded bar
     graph = media.build_filters({"aspect": "9:16"}, 1920, 1080, 10, True, headline=spec)[0]
-    assert ("boxblur" in graph) == bool(th["blur"])
+    assert ("boxblur" in graph or "gblur" in graph) == bool(th["blur"])
 
 
 def test_auto_follows_the_video_type_and_custom_uses_the_saved_theme():

@@ -27,7 +27,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CHUNK = 1 << 20
 
 # ffmpeg: the FFmpeg-Builds (formerly BtbN) win64 LGPL build, FFmpeg 8.1.3 release branch, built 2026-10-31. The one pin for
-# both the app's automatic install and scripts/build_exe.py --lgpl. To move it, take a month-end autobuild (those are kept)
+# both the app's automatic install and scripts/build_exe.py (every build). To move it, take a month-end autobuild (those are kept)
 # from https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases and copy its URL and the sha256 GitHub shows for the asset.
 LGPL_URL = ("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-10-31-12-59/"
             "ffmpeg-n8.1.3-27-g8dca1586f4-win64-lgpl-8.1.zip")

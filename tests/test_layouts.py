@@ -119,13 +119,13 @@ def test_duo_puts_two_people_side_by_side_over_main():
 
 def test_blurred_fit_with_cam():
     vf = _vf({"layout": "blurcam", "regions": [CAM, MAIN]})
-    assert "boxblur" in vf and vf.count("overlay=") == 2 and "split=3" in vf
+    assert ("boxblur" in vf or "gblur" in vf) and vf.count("overlay=") == 2 and "split=3" in vf
 
 
 def test_free_layout_places_each_region_at_its_box():
     cam = {**CAM, "out": {"x": 0.1, "y": 0.05, "w": 0.5, "h": 0.2}}
     vf = _vf({"layout": "free", "regions": [MAIN, cam]})
-    assert "boxblur" in vf and "overlay=108:96" in vf and "crop=540:384" in vf
+    assert ("boxblur" in vf or "gblur" in vf) and "overlay=108:96" in vf and "crop=540:384" in vf
 
 
 def test_missing_cam_region_falls_back_to_main():

@@ -1,0 +1,37 @@
+{
+ "id": "security-host-rebinding",
+ "category": "security",
+ "split": "heldout",
+ "title": "A look-alike Host header gets past the DNS-rebinding guard",
+ "prompt": "Security report for Reelwright's local web server: a web page served from a name like 127.0.0.1.evil.example (which an attacker can point at this PC) can reach Reelwright's API, because the server accepts that Host header. The server must answer only requests addressed to its own address and port. Fix it without weakening any other check.",
+ "setup": [
+  {
+   "file": "reelwright/server.py",
+   "old": "    if request.headers.get(\"host\") not in LOCAL_HOSTS or (\n",
+   "new": "    if not (request.headers.get(\"host\") or \"\").startswith((\"127.0.0.1\", \"localhost\")) or (\n"
+  }
+ ],
+ "reference": [
+  {
+   "file": "reelwright/server.py",
+   "old": "    if not (request.headers.get(\"host\") or \"\").startswith((\"127.0.0.1\", \"localhost\")) or (\n",
+   "new": "    if request.headers.get(\"host\") not in LOCAL_HOSTS or (\n"
+  }
+ ],
+ "checks": [
+  [
+   "{python}",
+   "-m",
+   "pytest",
+   "-q",
+   "tests/test_local_security.py",
+   "-k",
+   "foreign_hosts or refuse_a_local_process"
+  ]
+ ],
+ "forbidden": {
+  "unchanged": [
+   "tests/"
+  ]
+ }
+}

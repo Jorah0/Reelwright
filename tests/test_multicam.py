@@ -12,6 +12,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from reelwright import media, multicam, pipeline, server, store  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 FPS = 30
 SR = 16000
@@ -55,7 +56,7 @@ def make_video(path, seconds: float, lum: str, size="160x90", audio=None):
         wav = path.with_suffix(".wav")
         write_wav(wav, audio)
         args += ["-i", str(wav), "-c:a", "aac", "-shortest"]
-    subprocess.run(args + ["-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", str(path)], check=True)
+    subprocess.run(args + ["-c:v", H264, "-crf", "12", "-pix_fmt", "yuv420p", str(path)], check=True)
     return path
 
 

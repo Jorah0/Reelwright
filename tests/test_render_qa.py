@@ -18,6 +18,7 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from reelwright import config, doctor, learn, longform, media, pipeline, qa, server, store  # noqa: E402
+from conftest import H264  # noqa: E402  libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -89,9 +90,9 @@ def test_graphs_without_the_new_options_are_byte_identical():
         "aformat=channel_layouts=stereo,volume=0.80,adelay=1000:all=1[s0];[a0][s0]amix=inputs=2:duration=first:"
         "dropout_transition=0:normalize=0,acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.50[a]")
     assert media.build_filters({"aspect": "9:16", "contrast": 1.2, "fit": "blur"}, 1920, 1080, 10, False)[0] == (
-        "[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=24:2[bg];"
+        f"[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{media._blur(24, 2)}[bg];"
         "[b]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,"
-        "eq=brightness=0.000:contrast=1.200:saturation=1.000:gamma=1.000,format=yuv420p[v];[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+        f"{media._eq(0, 1.2, 1, 1)},format=yuv420p[v];[0:a]acompressor=threshold=0.05:ratio=3:attack=2:release=80:knee=4,loudnorm=I=-14:TP=-1.5:LRA=11[a]")
 
 
 def test_ducking_lowers_the_music_under_speech(tmp_path):
@@ -423,11 +424,32 @@ def test_lgpl_fetch_verifies_the_checksum_and_extracts_the_tools(tmp_path):
     assert build_exe.fetch_lgpl(tmp_path / "cache", "file:///nowhere.zip", good) == tools  # cached: no second download
 
 
+def test_the_build_bundles_the_lgpl_ffmpeg_unless_told_to_take_the_one_on_path(tmp_path, monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_exe
+    src = tmp_path / "src"
+    src.mkdir()
+    for n, body in (("ffmpeg.exe", "lgpl ff"), ("ffprobe.exe", "lgpl fp"), ("LICENSE.txt", "LGPL"), ("gpl.exe", "gpl")):
+        (src / n).write_text(body)
+    monkeypatch.setattr(build_exe, "fetch_lgpl", lambda: [src / "ffmpeg.exe", src / "ffprobe.exe", src / "LICENSE.txt"])
+    monkeypatch.setattr(build_exe.shutil, "which", lambda tool: str(src / "gpl.exe"))
+    out = tmp_path / "out"
+    out.mkdir()
+    build_exe.bundle_ffmpeg(out, [])  # the default build is the one handed out: never the GPL ffmpeg on PATH
+    assert (out / "ffmpeg.exe").read_text() == "lgpl ff" and (out / "ffprobe.exe").read_text() == "lgpl fp"
+    assert (out / "FFMPEG-LICENSE.txt").is_file() and "LGPL" in (out / "FFMPEG-NOTICE.txt").read_text("utf-8")
+    personal = tmp_path / "personal"
+    personal.mkdir()
+    build_exe.bundle_ffmpeg(personal, ["--path-ffmpeg"])  # a personal build may keep the PATH one (libx264)
+    assert (personal / "gpl.exe").read_text() == "gpl" and not (personal / "FFMPEG-NOTICE.txt").exists()
+
+
 # ---------- 8. pre-publish QA lint ----------
 
 def _video(path, vf="null", af="anull", seconds=4, size="1080x1920"):
     ff("-f", "lavfi", "-i", f"testsrc2=duration={seconds}:size={size}:rate=10", "-f", "lavfi",
-       "-i", f"sine=f=440:r=48000:d={seconds}", "-vf", vf, "-af", af, "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", str(path))
+       "-i", f"sine=f=440:r=48000:d={seconds}", "-vf", vf, "-af", af, "-c:v", H264, "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le",
+       str(path))  # H.264 as exports are: an LGPL ffmpeg's default (mpeg4) keeps refining a still, so it never reads as frozen
     return path
 
 

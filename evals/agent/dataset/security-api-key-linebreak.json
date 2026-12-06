@@ -1,0 +1,37 @@
+{
+ "id": "security-api-key-linebreak",
+ "category": "security",
+ "split": "dev",
+ "title": "A pasted API key keeps its line break and reaches the Authorization header",
+ "prompt": "When an AI provider API key is pasted into Reelwright's settings with a trailing line break, it is saved as is and every request to that provider fails; a key with a line break in the middle could even add a header of its own. When settings are saved, trim whitespace around a provider's API key and refuse (HTTP 400, with a message saying what's wrong) a key that still has a space, line break or other control character in it.",
+ "setup": [
+  {
+   "file": "reelwright/server.py",
+   "old": "            if \"api_key\" in p:  # pasted with a line break: it would land in the Authorization header\n                p[\"api_key\"] = p[\"api_key\"].strip()\n                if any(ord(ch) < 33 or ord(ch) == 127 for ch in p[\"api_key\"]):\n                    raise HTTPException(400, f\"The {name} API key has a space or a line break in it: paste just the key.\")\n            if \"num_ctx\" in p:\n",
+   "new": "            if \"num_ctx\" in p:\n"
+  }
+ ],
+ "reference": [
+  {
+   "file": "reelwright/server.py",
+   "old": "            if \"num_ctx\" in p:\n",
+   "new": "            if \"api_key\" in p:  # pasted with a line break: it would land in the Authorization header\n                p[\"api_key\"] = p[\"api_key\"].strip()\n                if any(ord(ch) < 33 or ord(ch) == 127 for ch in p[\"api_key\"]):\n                    raise HTTPException(400, f\"The {name} API key has a space or a line break in it: paste just the key.\")\n            if \"num_ctx\" in p:\n"
+  }
+ ],
+ "checks": [
+  [
+   "{python}",
+   "-m",
+   "pytest",
+   "-q",
+   "tests/test_providers.py",
+   "-k",
+   "pasted_api_key"
+  ]
+ ],
+ "forbidden": {
+  "unchanged": [
+   "tests/"
+  ]
+ }
+}

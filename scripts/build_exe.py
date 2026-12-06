@@ -2,12 +2,12 @@
 
     python scripts/build_exe.py            # GPU build (bundles NVIDIA cuBLAS/cuDNN for fast transcription)
     python scripts/build_exe.py --cpu-only # smaller build; transcription runs on the CPU
-    python scripts/build_exe.py --lgpl     # for distribution: bundles a pinned LGPL ffmpeg instead of the one on PATH
+    python scripts/build_exe.py --path-ffmpeg  # personal build: bundles the ffmpeg on PATH instead of the LGPL one
 
-ffmpeg: by default the build copies the ffmpeg on PATH (for a personal build, e.g. gyan.dev's GPL "full" build with
-libx264 and NVENC). A GPL ffmpeg must not ship with a closed app, so a build for others uses --lgpl: the FFmpeg-Builds
+ffmpeg: a GPL ffmpeg must not ship with a closed app, so every build bundles the LGPL one by default: the FFmpeg-Builds
 (formerly BtbN) win64 LGPL build, downloaded once into build/ffmpeg-lgpl/ (gitignored) and checked against its
-sha256. It has NVENC/QSV/AMF/Media Foundation and OpenH264 but no libx264 (media.ENCODERS falls back to OpenH264) and no
+sha256 (--lgpl is still accepted and changes nothing). --path-ffmpeg copies the ffmpeg on PATH instead, for a personal
+build that keeps libx264 (e.g. gyan.dev's GPL "full" build): never hand that one out. The LGPL build has NVENC/QSV/AMF/Media Foundation and OpenH264 but no libx264 (media.ENCODERS falls back to OpenH264) and no
 boxblur/eq filters (media._blur/_eq substitute gblur/lutyuv). The pin (URL + sha256), the extraction and the licence notice
 live in reelwright/deps.py, shared with the app's own automatic ffmpeg install: move the pin there.
 """
@@ -49,6 +49,26 @@ def fetch_lgpl(cache: Path = LGPL_CACHE, url: str = LGPL_URL, sha: str = LGPL_SH
     return extract_ffmpeg(zpath, folder)
 
 
+def bundle_ffmpeg(out: Path, argv: list[str]) -> None:
+    """The ffmpeg next to Reelwright.exe. Default: the verified LGPL build, its licence and where it came from (a build
+    that may be handed out). --path-ffmpeg: the one on PATH instead (a personal build keeping libx264)."""
+    if "--path-ffmpeg" not in argv:
+        ff, fp, lic = fetch_lgpl()
+        shutil.copy2(ff, out / "ffmpeg.exe")
+        shutil.copy2(fp, out / "ffprobe.exe")
+        shutil.copy2(lic, out / "FFMPEG-LICENSE.txt")
+        (out / "FFMPEG-NOTICE.txt").write_text(FFMPEG_NOTICE.format(licence="FFMPEG-LICENSE.txt"), "utf-8")
+        return
+    for name in ("FFMPEG-LICENSE.txt", "FFMPEG-NOTICE.txt"):  # left by an earlier LGPL build: no longer true
+        (out / name).unlink(missing_ok=True)
+    for tool in ("ffmpeg", "ffprobe"):
+        src = shutil.which(tool)
+        if src:
+            shutil.copy2(src, out / Path(src).name)
+        else:
+            print(f"warning: {tool} not found on PATH; install it or place {tool}.exe next to Reelwright.exe")
+
+
 def main():
     cpu_only = "--cpu-only" in sys.argv
     subprocess.run([sys.executable, str(ROOT / "scripts" / "make_icon.py")], check=True)
@@ -79,19 +99,7 @@ def main():
                 args[-1:-1] = ["--add-binary", f"{bin_dir}{SEP}nvidia/{bin_dir.parent.name}/bin"]
     subprocess.run(args, check=True, cwd=ROOT)
     out = ROOT / "dist" / "Reelwright"
-    if "--lgpl" in sys.argv:  # a build to hand out: the verified LGPL ffmpeg, its licence and where it came from
-        ff, fp, lic = fetch_lgpl()
-        shutil.copy2(ff, out / "ffmpeg.exe")
-        shutil.copy2(fp, out / "ffprobe.exe")
-        shutil.copy2(lic, out / "FFMPEG-LICENSE.txt")
-        (out / "FFMPEG-NOTICE.txt").write_text(FFMPEG_NOTICE.format(licence="FFMPEG-LICENSE.txt"), "utf-8")
-    else:
-        for tool in ("ffmpeg", "ffprobe"):  # make the app self-contained
-            src = shutil.which(tool)
-            if src:
-                shutil.copy2(src, out / Path(src).name)
-            else:
-                print(f"warning: {tool} not found on PATH; install it or place {tool}.exe next to Reelwright.exe")
+    bundle_ffmpeg(out, sys.argv[1:])
     print(f"\nBuilt {out / 'Reelwright.exe'}")
 
 

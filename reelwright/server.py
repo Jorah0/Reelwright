@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import accounts, ai, assets, config, deps, doctor, lan, learn, log, media, multicam, obs, pipeline, platforms, providers, schedule, storage, store, usage, vault, youtube
+from . import accounts, ai, assets, config, deps, doctor, lan, learn, log, media, mirradeck, multicam, obs, pipeline, platforms, providers, schedule, storage, store, usage, vault, youtube
 from .config import STATIC, YT_SECRET
 from . import remote  # phone remote: its own opt-in Wi-Fi listener; here only the PC's Settings → Phone remote endpoints
 
@@ -1069,6 +1069,27 @@ def delete_clip(cid: str):
 def export_clip(cid: str):
     _editable(cid)
     return pipeline.request_export(cid)
+
+
+@app.get("/api/mirradeck")
+def mirradeck_status():
+    """Is Mirradeck (Channel Mirror) installed here, and where can a clip go in it (the clip's "Send to Mirradeck")."""
+    return {"installed": mirradeck.installed(), "targets": mirradeck.TARGETS}
+
+
+@app.post("/api/clips/{cid}/mirradeck")
+def send_to_mirradeck(cid: str, body: dict):
+    """Open Mirradeck with this clip's current render for body["to"] (one of mirradeck.TARGETS)."""
+    clip = _404(store.get("clip", cid))
+    if not pipeline.clip_export_current(clip):
+        raise HTTPException(409, "Render the clip first: Mirradeck gets the rendered video.")
+    try:
+        mirradeck.send(str(body.get("to") or ""), [pipeline.pdir(clip["project_id"]) / clip["export"]["file"]])
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    except LookupError as e:
+        raise HTTPException(409, str(e)) from None
+    return {"ok": True}
 
 
 def _face(cid: str):

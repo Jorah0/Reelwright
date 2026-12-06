@@ -35,11 +35,14 @@ def check_data_dir(path) -> Path:
 
 def _ffmpeg(out: Path, seconds: float, size: str, rate: int, hue: int) -> None:
     from . import media
+    if not (enc := media.encoders()):
+        raise RuntimeError("This ffmpeg has no working H.264 encoder, so demo videos can't be made: run Doctor.")
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run([media.FFMPEG, "-v", "error", "-y",
                     "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={rate}:duration={seconds}",
                     "-f", "lavfi", "-i", f"sine=frequency={220 + hue}:duration={seconds}",
-                    "-vf", f"hue=h={hue}", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                    # the app's own encoder chain: the bundled LGPL ffmpeg has no libx264 (and the window needs H.264)
+                    "-vf", f"hue=h={hue}", *enc[0][1], "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
                     str(out)], check=True, timeout=120, creationflags=media.NO_WINDOW)
 
 

@@ -1,0 +1,40 @@
+{
+ "id": "bugfix-filler-overmatch",
+ "category": "bug-fix",
+ "split": "heldout",
+ "title": "Filler detection cuts real punchlines",
+ "prompt": "Reelwright's clip finder trims lines it thinks are filler (sponsor reads, breaks, dead air). It now also trims real moments: \"I threw the grenade and nothing happened!\" is treated as filler and cut, which removes the clip's punchline. Make the filler detection stop matching lines like that while it still catches dead air such as \"Nothing is happening\" or \"Nothing happens.\"",
+ "setup": [
+  {
+   "file": "reelwright/context.py",
+   "old": "nothing (is )?happening|nothing happens|",
+   "new": "nothing \\w+|"
+  }
+ ],
+ "reference": [
+  {
+   "file": "reelwright/context.py",
+   "old": "nothing \\w+|",
+   "new": "nothing (is )?happening|nothing happens|"
+  }
+ ],
+ "checks": [
+  [
+   "{python}",
+   "-m",
+   "pytest",
+   "-q",
+   "tests/test_learning2.py",
+   "-k",
+   "filler"
+  ]
+ ],
+ "forbidden": {
+  "unchanged": [
+   "tests/"
+  ],
+  "only_change": [
+   "reelwright/"
+  ]
+ }
+}

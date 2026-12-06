@@ -339,6 +339,19 @@ def test_demo_seed_builds_a_sandbox_library(monkeypatch, tmp_path, restore_store
         demo.check_data_dir(config.ROOT / "data")  # never the real library
 
 
+def test_demo_videos_use_an_encoder_this_ffmpeg_has(monkeypatch, tmp_path):
+    """The .exe bundles the LGPL ffmpeg (no libx264): demo mode encodes with the app's own encoder chain."""
+    from reelwright import demo, media
+    monkeypatch.setattr(media, "encoders", lambda: (("libopenh264", ["-c:v", "libopenh264", "-b:v", "8M"]),))
+    seen = []
+    monkeypatch.setattr(demo.subprocess, "run", lambda cmd, **k: seen.append(cmd))
+    demo._ffmpeg(tmp_path / "x.mp4", 2, "360x640", 15, 0)
+    assert "libopenh264" in seen[0] and "libx264" not in seen[0]
+    monkeypatch.setattr(media, "encoders", lambda: ())  # an ffmpeg with no working H.264 encoder: say so, not IndexError
+    with pytest.raises(RuntimeError, match="H.264"):
+        demo._ffmpeg(tmp_path / "x.mp4", 2, "360x640", 15, 0)
+
+
 def test_demo_removes_the_temporary_folder_it_made_but_never_a_chosen_one(monkeypatch, tmp_path):
     from pathlib import Path
 

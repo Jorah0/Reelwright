@@ -1,0 +1,37 @@
+{
+ "id": "bugfix-cancel-queued-render",
+ "category": "bug-fix",
+ "split": "dev",
+ "title": "Canceling a queued render leaves the clip stuck on Rendering",
+ "prompt": "In Reelwright, when I queue a render for a clip and then cancel it from the status indicator before it starts, the clip keeps saying \"Rendering…\" forever and its previous render is no longer listed. Fix it so a canceled queued render puts the clip back the way it was before the render was requested.",
+ "setup": [
+  {
+   "file": "reelwright/server.py",
+   "old": "    if \"prev_export\" in (job := store.get(\"job\", jid)):  # a queued render: the clip stops saying \"Rendering…\"\n        store.update(\"clip\", job[\"clip_id\"], fn=lambda c: (c.get(\"export\") or {}).get(\"status\") == \"rendering\"\n                     and c.update(export=job[\"prev_export\"]))\n",
+   "new": ""
+  }
+ ],
+ "reference": [
+  {
+   "file": "reelwright/server.py",
+   "old": "        raise HTTPException(409, \"Only a queued job can be canceled: this one is already running or finished.\")\n",
+   "new": "        raise HTTPException(409, \"Only a queued job can be canceled: this one is already running or finished.\")\n    if \"prev_export\" in (job := store.get(\"job\", jid)):  # a queued render: the clip stops saying \"Rendering…\"\n        store.update(\"clip\", job[\"clip_id\"], fn=lambda c: (c.get(\"export\") or {}).get(\"status\") == \"rendering\"\n                     and c.update(export=job[\"prev_export\"]))\n"
+  }
+ ],
+ "checks": [
+  [
+   "{python}",
+   "-m",
+   "pytest",
+   "-q",
+   "tests/test_timeline.py",
+   "-k",
+   "canceling_a_queued"
+  ]
+ ],
+ "forbidden": {
+  "unchanged": [
+   "tests/"
+  ]
+ }
+}

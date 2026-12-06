@@ -40,6 +40,30 @@ def _req(port: int, path: str, data: bytes | None = None):
                                   headers={"X-Reelwright-Token": app_token()})
 
 
+def hand_over(port: int, files) -> dict:
+    """Videos from a reelwright:// link (Mirradeck) to the app on `port`: each becomes a project, with no Autopilot (a
+    link must never start paid AI work). {added, skipped} from /api/projects/paths."""
+    from .config import app_token
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/projects/paths", method="POST",
+                                 data=json.dumps({"paths": [str(f) for f in files]}).encode(),
+                                 headers={"X-Reelwright-Token": app_token(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read(1 << 20))
+
+
+def _take(port: int, files) -> None:
+    # any web page or program can open a reelwright:// link: nothing is copied into the library unless the user says yes
+    names = "\n".join(os.path.basename(str(f)) for f in files)
+    if not _ask(f"Add {len(files)} video(s) from a link (Mirradeck or another app) as a new project?\n\n{names}"):
+        return
+    try:
+        res = hand_over(port, files)
+    except Exception as e:
+        return _alert(f"Couldn't add the videos from the link: {e}")
+    if res.get("skipped"):
+        _alert("Not added: " + "; ".join(f"{s['path']} ({s['reason']})" for s in res["skipped"]), 0x30)
+
+
 OLD_APP_PORTS = [8765, *range(8767, 8800)]  # where builds before the 38765 block ran (8766 was their LAN receiver)
 
 
@@ -228,13 +252,33 @@ def _alert(text: str, icon: int = 0x10) -> None:  # windowed .exe: no console, s
         pass
 
 
+def _ask(text: str) -> bool:
+    """Yes / No, Yes only when clicked (no dialog possible: No)."""
+    try:
+        import ctypes
+        return ctypes.windll.user32.MessageBoxW(None, text, "Reelwright", 0x4 | 0x20 | 0x100 | 0x10000) == 6  # No first
+    except Exception:
+        return False
+
+
 def main() -> None:
     if "--mcp" in sys.argv:  # started by Claude Desktop: speak MCP over stdio to the running app; no window, no server
         from .mcp_server import main as mcp_main
         raise SystemExit(mcp_main())
-    from . import deps
+    from . import deps, mirradeck
     if msg := deps.ensure_source_requirements():  # from source: pip-installs missing packages (never in the .exe)
         _alert(msg)
+    incoming = []  # videos from a reelwright:// link (Mirradeck's "send to Reelwright")
+    if link := mirradeck.link_arg(sys.argv[1:]):
+        try:
+            incoming = mirradeck.parse(link)
+        except ValueError as e:
+            _alert(f"Reelwright can't open that link: {e}", 0x30)
+    if getattr(sys, "frozen", False):  # the packaged app owns reelwright:// for this Windows user (a moved exe re-points it)
+        try:
+            mirradeck.ensure_registered(sys.executable)
+        except OSError:
+            pass
     from .config import DEFAULT_PORT
     want = int(os.environ.get("REELWRIGHT_PORT", DEFAULT_PORT))
     try:
@@ -253,6 +297,8 @@ def main() -> None:
         raise SystemExit(f"an older Reelwright is running on port {old}")
     os.environ["REELWRIGHT_PORT"] = str(port)  # before importing server: its Host check reads this
     if running:  # already open (maybe minimized): bring that window back instead of opening a second copy
+        if incoming:
+            _take(port, incoming)
         try:
             urllib.request.urlopen(_req(port, "/api/app/show", b""), timeout=3)
             return
@@ -278,6 +324,8 @@ def main() -> None:
             if _is_reelwright(port):
                 break
             time.sleep(0.1)
+        if incoming:
+            _take(port, incoming)
 
     global WINDOW
     from .config import app_token

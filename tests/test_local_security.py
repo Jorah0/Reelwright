@@ -34,6 +34,20 @@ def test_api_and_files_refuse_a_local_process_without_the_token():
     assert c.get("/api/settings", headers={server.TOKEN_HEADER: server.TOKEN}).status_code == 200
 
 
+def test_foreign_hosts_and_cross_site_writes_are_refused():
+    """DNS rebinding: a page on a name that resolves to this PC must not reach the API, even with a token; nor may a
+    page elsewhere make the browser POST here."""
+    tok = {server.TOKEN_HEADER: server.TOKEN}
+    for host in ("evil.example", f"127.0.0.1.evil.example:{server.PORT}", f"localhost.evil.example:{server.PORT}",
+                 f"127.0.0.1:{server.PORT + 1}", "127.0.0.1"):
+        c = TestClient(server.app, base_url=f"http://{host}", headers=tok, follow_redirects=False)
+        assert c.get("/api/settings").status_code == 403, host
+    c = TestClient(server.app, base_url=BASE, headers=tok)
+    assert c.post("/api/settings", json={}, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert c.get("/api/settings", headers={"Origin": "http://evil.example"}).status_code == 200  # a read is no write
+    assert c.get("/api/settings").status_code == 200
+
+
 def test_ui_shell_and_the_tiktok_callback_need_no_token():
     c = anon()
     assert c.get("/").status_code == 200 and c.get("/app.js").status_code == 200

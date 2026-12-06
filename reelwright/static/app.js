@@ -1215,7 +1215,7 @@ function Editor(pid) {
   };
 
   this.mount = async () => {
-    [E.proj] = await Promise.all([loadProj(), uilReady]);
+    [E.proj] = await Promise.all([loadProj(), uilReady, mdReady]);
     HL.vt = vtOf(E.proj); loadHeadline().then(() => !E.dead && applyPreview());
     localStorage.lastProject = pid;
     $("#nav-editor").hidden = false;
@@ -1914,7 +1914,7 @@ function Editor(pid) {
          ${current ? `<a class="btn" href="/files/${pid}/${ex.file}" download="${esc(c.title.replace(/[\\/:*?"<>|]/g, "_"))}.mp4">Download</a>` : ""}
          ${current && ex.cover ? `<a href="/files/${pid}/${ex.cover}?r=${c.rev}" target="_blank" title="Auto-picked cover (YouTube thumbnail / TikTok cover) at ${(+ex.cover_t).toFixed(1)}s"><img src="/files/${pid}/${ex.cover}?r=${c.rev}" alt="Cover" style="height:36px;border-radius:5px;border:1px solid var(--line-2);vertical-align:middle"></a>` : ""}
          ${ex.status === "failed" ? `<span style="color:var(--err);font-size:12px" title="${esc(ex.error)}">Render failed</span>` : ""}
-         <button class="btn xs ghost" data-act="undo" title="Undo this clip's last edit (Ctrl+Z)">↶</button><button class="btn xs ghost" data-act="redo" title="Redo (Ctrl+Y or Ctrl+Shift+Z)">↷</button>${nleLinks(`/api/clips/${esc(c.id)}`)}<div class="grow"></div><button class="btn primary" data-act="publish">⇪ Publish</button>${current && ex.qa ? qaList(ex.qa) : ""}`;
+         <button class="btn xs ghost" data-act="undo" title="Undo this clip's last edit (Ctrl+Z)">↶</button><button class="btn xs ghost" data-act="redo" title="Redo (Ctrl+Y or Ctrl+Shift+Z)">↷</button>${nleLinks(`/api/clips/${esc(c.id)}`)}${mdSend(c.id, current)}<div class="grow"></div><button class="btn primary" data-act="publish">⇪ Publish</button>${current && ex.qa ? qaList(ex.qa) : ""}`;
   }
 
   function openAutopilot() {
@@ -2244,6 +2244,19 @@ function pickAngleFile(pid, done) {
 const nleLinks = (base) => `<span class="nle-dl" title="Download the edit as a timeline for another editor: source file, in/out points, cuts, markers">Timeline:
   ${[["fcpxml", "FCPXML"], ["edl", "EDL"], ["otio", "OTIO"], ["srt", "SRT"]].map(([f, l]) => `<a class="btn xs ghost" href="${base}/nle/${f}" download>${l}</a>`).join("")}</span>`;
 
+// Mirradeck (Channel Mirror) on this PC: a current render goes to its soundboard, Stream Deck keys, music player… (mirradeck.py)
+const MD = { targets: null };  // ponytail: read once per launch; installing Mirradeck shows the menu after a restart
+const mdReady = api("/api/mirradeck").then((d) => (MD.targets = d.installed ? d.targets : null)).catch(() => {});
+const mdSend = (cid, current) => current && MD.targets ? `<select class="btn xs ghost" data-md="${esc(cid)}" aria-label="Send to Mirradeck" title="Open this render in Mirradeck (Channel Mirror)">
+  <option value="">Send to Mirradeck…</option>${Object.entries(MD.targets).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join("")}</select>` : "";
+document.addEventListener("change", async (ev) => {
+  const s = ev.target.closest?.("select[data-md]");
+  if (!s?.value) return;
+  const to = s.value;
+  s.value = "";
+  try { await api(`/api/clips/${encodeURIComponent(s.dataset.md)}/mirradeck`, { body: { to } }); toast("Opened in Mirradeck.", "ok"); } catch (e) { fail(e); }
+});
+
 // ---------- tool panels (static/panel.js): remembered per editor in localStorage, and in the store so a reinstall keeps them ----------
 const UIL = { saved: null };
 const uilReady = api("/api/ui-layout").then((d) => (UIL.saved = d || {})).catch(() => (UIL.saved = {}));
@@ -2468,7 +2481,7 @@ function Studio(cid) {
     const [tr, , , track, assets] = await Promise.all([
       transcriptOf(T.proj.id), uilReady, loadPresets(),
       api(`/api/clips/${cid}/track`).catch(() => null), // backend may not have tracking yet: fall back to the clip's stored track
-      api("/api/assets").catch(() => null),
+      api("/api/assets").catch(() => null), mdReady,
     ]);
     if (T.dead) return;
     T.tx = (tr.segments || []).flatMap((s) => s.words || []);
@@ -4184,7 +4197,7 @@ function Studio(cid) {
          ${current ? `<a class="btn" href="/files/${esc(pid())}/${esc(ex.file)}" download="${esc(k.title.replace(/[\\/:*?"<>|]/g, "_"))}.mp4">Download</a>` : ""}
          ${current && ex.cover ? `<a href="/files/${esc(pid())}/${esc(ex.cover)}?r=${+k.rev}" target="_blank" title="Auto-picked cover (YouTube thumbnail / TikTok cover) at ${(+ex.cover_t || 0).toFixed(1)}s"><img src="/files/${esc(pid())}/${esc(ex.cover)}?r=${+k.rev}" alt="Cover" style="height:36px;border-radius:5px;border:1px solid var(--line-2);vertical-align:middle"></a>` : ""}
          ${ex.status === "failed" ? `<span style="color:var(--err);font-size:12px" title="${esc(ex.error)}">Render failed</span>` : ""}
-         ${nleLinks(`/api/clips/${esc(cid)}`)}<div class="grow"></div><button class="btn primary" data-act="publish">⇪ Publish</button>${current && ex.qa ? qaList(ex.qa) : ""}`;
+         ${nleLinks(`/api/clips/${esc(cid)}`)}${mdSend(cid, current)}<div class="grow"></div><button class="btn primary" data-act="publish">⇪ Publish</button>${current && ex.qa ? qaList(ex.qa) : ""}`;
   }
 
   // ----- events -----

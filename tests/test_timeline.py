@@ -15,6 +15,7 @@ from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from reelwright import media, pipeline, server, store  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 STATIC = Path(server.__file__).parent / "static"
 CLIP = {"start": 10.0, "end": 20.0}
@@ -126,7 +127,7 @@ def test_real_render_with_keyframed_zoom_and_opacity(tmp_path):
     src = tmp_path / "src.mp4"  # black frame with a white box in the middle half
     subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
                     "color=black:s=320x240:r=30:d=4,drawbox=x=80:y=60:w=160:h=120:c=white:t=fill",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True)
+                    "-c:v", H264, "-pix_fmt", "yuv420p", str(src)], check=True)
     meta = {"width": 320, "height": 240, "fps": 30, "duration": 4.0, "has_audio": False}
     edit = {"aspect": "source", "loudnorm": False, "effects": [
         {"kind": "zoom", "t": 1.0, "d": 3.0, "x": 0.5, "y": 0.5, "keys": [[0, 1, 0.5, 0.5], [0.5, 2, 0.5, 0.5]]},  # 2× by 1.5 s
@@ -304,7 +305,7 @@ def test_real_render_switches_layout_for_a_section(tmp_path):
     src = tmp_path / "src.mp4"  # black frame, a white box where the default cam region is (top right)
     subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
                     "color=black:s=320x240:r=30:d=5,drawbox=x=224:y=12:w=90:h=77:c=white:t=fill",
-                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)], check=True)
+                    "-c:v", H264, "-pix_fmt", "yuv420p", str(src)], check=True)
     meta = {"width": 320, "height": 240, "fps": 30, "duration": 5.0, "has_audio": False}
     edit = {"aspect": "1:1", "loudnorm": False, "layout": "single", "layout_segments": [{"s": 2.0, "e": 4.0, "layout": "split"}]}
     out = tmp_path / "out.mp4"

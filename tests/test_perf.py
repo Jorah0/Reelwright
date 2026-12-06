@@ -13,6 +13,7 @@ os.environ["REELWRIGHT_DATA"] = os.environ.get("REELWRIGHT_DATA") or tempfile.mk
 import pytest  # noqa: E402
 
 from reelwright import config, pipeline, server, store  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 
 @pytest.fixture
@@ -231,7 +232,7 @@ def test_sprite_from_the_vision_frames_matches_the_sprite_decode(tmp_path):
     from reelwright import media, vision
     src = tmp_path / "v.mp4"  # 20 s whose colour steps every 2 s: each of the 10 tiles must show its own slot's colour
     subprocess.run([media.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:d=20",
-                    "-vf", "hue=h=floor(t/2)*70", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
+                    "-vf", "hue=h=floor(t/2)*70", "-c:v", H264, "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)],
                    check=True)
     meta = media.probe(src)
     count = 10

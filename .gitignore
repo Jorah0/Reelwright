@@ -6,3 +6,4 @@ __pycache__/
 .playwright-mcp/
 .pytest_cache/
 .verify/
+evals/agent/reports/

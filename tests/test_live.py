@@ -17,6 +17,7 @@ import pytest  # noqa: E402
 from websockets.sync.server import serve  # noqa: E402
 
 from reelwright import accounts, config, hud, mcp_server, media, obs, pipeline, signals, store, telemetry, vision  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 STARTED, STOPPED = "OBS_WEBSOCKET_OUTPUT_STARTED", "OBS_WEBSOCKET_OUTPUT_STOPPED"
 
@@ -343,7 +344,7 @@ def banner_video(tmp_path_factory):
                     "[1]drawbox=x=20:y=15:w=40:h=30:c=black:t=fill,drawbox=x=100:y=10:w=20:h=40:c=white:t=fill,"
                     "drawbox=x=160:y=20:w=60:h=20:c=black:t=fill[b];"
                     "[0][b]overlay=x=200:y=150:enable='between(t,5,7)+between(t,13,15)'",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)], check=True)
+                    "-c:v", H264, "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)], check=True)
     return path
 
 
@@ -404,7 +405,7 @@ def app_api(monkeypatch, tmp_path):
 
 
 def _acct(platform, approved, autopilot):
-    a = accounts.add(platform, name=f"{platform} main", access_token="TOKEN-123", refresh_token="REFRESH-456")
+    a = accounts.add(platform, name=f"{platform} main", access_token="TOKEN-123", refresh_token="REFRESH-456")  # secret-scan: fake
     return accounts.update(a["id"], {"approved": approved, "autopilot": autopilot})
 
 

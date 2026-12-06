@@ -1712,7 +1712,7 @@ def _box_line(texts: list[str], i: int, emph: list[bool]) -> str:
 # ---------- the ffmpeg build: H.264 encoders and filters ----------
 # Tried in this order. A hardware encoder is used only after a real 1-frame test encode worked on this PC (listed is not
 # usable: no such GPU, an old driver); a software one when the build has it. libx264 is GPL-only: LGPL builds
-# (scripts/build_exe.py --lgpl) fall back to OpenH264.
+# (every scripts/build_exe.py build) fall back to OpenH264.
 ENCODERS = (
     ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]),
     ("h264_qsv", ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "21"]),

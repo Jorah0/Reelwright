@@ -10,6 +10,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from reelwright import accounts, longform, media, pipeline, platforms, server, store  # noqa: E402
+from conftest import H264  # libx264, or OpenH264 on the LGPL ffmpeg the .exe ships
 
 
 @pytest.fixture(autouse=True)
@@ -138,7 +139,7 @@ def test_render_three_segments_concatenates_to_the_right_length(tmp_path):
     p = project(20.0)
     src = pipeline.pdir(p["id"]) / "source.mp4"
     media._run([media.FFMPEG, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=20",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", "libx264", "-preset", "ultrafast",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=20", "-c:v", H264, "-preset", "ultrafast",
                 "-c:a", "aac", "-shortest", str(src)])
     store.update("project", p["id"], {"source": "source.mp4", "meta": media.probe(src)})
     pipeline.save_json(p["id"], "transcript.json", {"segments": [{"start": 1, "end": 2, "text": "hi",

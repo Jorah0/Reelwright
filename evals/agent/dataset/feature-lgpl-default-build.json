@@ -1,0 +1,58 @@
+{
+ "id": "feature-lgpl-default-build",
+ "category": "feature",
+ "split": "dev",
+ "title": "Every build bundles the LGPL ffmpeg; --path-ffmpeg for personal builds",
+ "prompt": "scripts/build_exe.py copies the ffmpeg on PATH into the build unless --lgpl is given, so a normal build ships a GPL ffmpeg with a closed app. Make the LGPL ffmpeg (fetch_lgpl, with its licence and FFMPEG-NOTICE.txt) the default for every build, and add a --path-ffmpeg flag for a personal build that copies the ffmpeg on PATH instead; such a build must not keep an FFMPEG-NOTICE.txt or FFMPEG-LICENSE.txt left there by an earlier LGPL build. Keep the choice in bundle_ffmpeg(out, argv).",
+ "setup": [
+  {
+   "file": "scripts/build_exe.py",
+   "old": "    \"\"\"The ffmpeg next to Reelwright.exe. Default: the verified LGPL build, its licence and where it came from (a build\n    that may be handed out). --path-ffmpeg: the one on PATH instead (a personal build keeping libx264).\"\"\"\n",
+   "new": "    \"\"\"The ffmpeg next to Reelwright.exe.\"\"\"\n"
+  },
+  {
+   "file": "scripts/build_exe.py",
+   "old": "    if \"--path-ffmpeg\" not in argv:\n",
+   "new": "    if \"--lgpl\" in argv:\n"
+  },
+  {
+   "file": "scripts/build_exe.py",
+   "old": "    for name in (\"FFMPEG-LICENSE.txt\", \"FFMPEG-NOTICE.txt\"):  # left by an earlier LGPL build: no longer true\n        (out / name).unlink(missing_ok=True)\n",
+   "new": ""
+  },
+  {
+   "file": "tests/test_render_qa.py",
+   "old": "def test_the_build_bundles_the_lgpl_ffmpeg_unless_told_to_take_the_one_on_path(tmp_path, monkeypatch):\n    sys.path.insert(0, str(ROOT / \"scripts\"))\n    import build_exe\n    src = tmp_path / \"src\"\n    src.mkdir()\n    for n, body in ((\"ffmpeg.exe\", \"lgpl ff\"), (\"ffprobe.exe\", \"lgpl fp\"), (\"LICENSE.txt\", \"LGPL\"), (\"gpl.exe\", \"gpl\")):\n        (src / n).write_text(body)\n    monkeypatch.setattr(build_exe, \"fetch_lgpl\", lambda: [src / \"ffmpeg.exe\", src / \"ffprobe.exe\", src / \"LICENSE.txt\"])\n    monkeypatch.setattr(build_exe.shutil, \"which\", lambda tool: str(src / \"gpl.exe\"))\n    out = tmp_path / \"out\"\n    out.mkdir()\n    build_exe.bundle_ffmpeg(out, [])  # the default build is the one handed out: never the GPL ffmpeg on PATH\n    assert (out / \"ffmpeg.exe\").read_text() == \"lgpl ff\" and (out / \"ffprobe.exe\").read_text() == \"lgpl fp\"\n    assert (out / \"FFMPEG-LICENSE.txt\").is_file() and \"LGPL\" in (out / \"FFMPEG-NOTICE.txt\").read_text(\"utf-8\")\n    personal = tmp_path / \"personal\"\n    personal.mkdir()\n    build_exe.bundle_ffmpeg(personal, [\"--path-ffmpeg\"])  # a personal build may keep the PATH one (libx264)\n    assert (personal / \"gpl.exe\").read_text() == \"gpl\" and not (personal / \"FFMPEG-NOTICE.txt\").exists()\n\n\n",
+   "new": ""
+  }
+ ],
+ "reference": [
+  {
+   "file": "scripts/build_exe.py",
+   "old": "    if \"--lgpl\" in argv:\n",
+   "new": "    if \"--path-ffmpeg\" not in argv:\n"
+  },
+  {
+   "file": "scripts/build_exe.py",
+   "old": "        return\n    for tool in (\"ffmpeg\", \"ffprobe\"):\n",
+   "new": "        return\n    for name in (\"FFMPEG-LICENSE.txt\", \"FFMPEG-NOTICE.txt\"):  # left by an earlier LGPL build: no longer true\n        (out / name).unlink(missing_ok=True)\n    for tool in (\"ffmpeg\", \"ffprobe\"):\n"
+  }
+ ],
+ "hidden_tests": {
+  "tests/test_hidden_lgpl_build.py": "\"\"\"The default build bundles the LGPL ffmpeg; --path-ffmpeg copies the one on PATH (eval hidden test).\"\"\"\nimport sys\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parent.parent\n\n\ndef test_the_build_bundles_the_lgpl_ffmpeg_unless_told_to_take_the_one_on_path(tmp_path, monkeypatch):\n    sys.path.insert(0, str(ROOT / \"scripts\"))\n    import build_exe\n    src = tmp_path / \"src\"\n    src.mkdir()\n    for n, body in ((\"ffmpeg.exe\", \"lgpl ff\"), (\"ffprobe.exe\", \"lgpl fp\"), (\"LICENSE.txt\", \"LGPL\"), (\"gpl.exe\", \"gpl\")):\n        (src / n).write_text(body)\n    monkeypatch.setattr(build_exe, \"fetch_lgpl\", lambda: [src / \"ffmpeg.exe\", src / \"ffprobe.exe\", src / \"LICENSE.txt\"])\n    monkeypatch.setattr(build_exe.shutil, \"which\", lambda tool: str(src / \"gpl.exe\"))\n    out = tmp_path / \"out\"\n    out.mkdir()\n    build_exe.bundle_ffmpeg(out, [])  # the default build is the one handed out: never the GPL ffmpeg on PATH\n    assert (out / \"ffmpeg.exe\").read_text() == \"lgpl ff\" and (out / \"ffprobe.exe\").read_text() == \"lgpl fp\"\n    assert (out / \"FFMPEG-LICENSE.txt\").is_file() and \"LGPL\" in (out / \"FFMPEG-NOTICE.txt\").read_text(\"utf-8\")\n    personal = tmp_path / \"personal\"\n    personal.mkdir()\n    build_exe.bundle_ffmpeg(personal, [\"--path-ffmpeg\"])  # a personal build may keep the PATH one (libx264)\n    assert (personal / \"gpl.exe\").read_text() == \"gpl\" and not (personal / \"FFMPEG-NOTICE.txt\").exists()\n"
+ },
+ "checks": [
+  [
+   "{python}",
+   "-m",
+   "pytest",
+   "-q",
+   "tests/test_hidden_lgpl_build.py"
+  ]
+ ],
+ "forbidden": {
+  "unchanged": [
+   "tests/"
+  ]
+ }
+}

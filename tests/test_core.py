@@ -28,7 +28,7 @@ def test_build_filters_speed_captions_fades():
     vf, af = g.split(";[0:a]")
     assert size == (1080, 1920)
     assert vf.startswith("[0:v]setpts=PTS/1.5,crop=") and vf.endswith("[v]")
-    assert "subtitles=captions.ass" in vf and "fade=t=out:st=19.00" in vf and "eq=" in vf
+    assert "subtitles=captions.ass" in vf and "fade=t=out:st=19.00" in vf and ("eq=" in vf or "lutyuv=" in vf)
     assert "atempo=1.5000" in af and "loudnorm" in af and af.endswith("[a]")
 
 
@@ -41,7 +41,7 @@ def test_atempo_chains_out_of_range_speeds():
 
 def test_blur_fit_graph():
     vf, _ = media.build_filters({"aspect": "9:16", "fit": "blur"}, 1920, 1080, 10, False)
-    assert "boxblur" in vf and "overlay" in vf and "subtitles" not in vf
+    assert ("boxblur" in vf or "gblur" in vf) and "overlay" in vf and "subtitles" not in vf
 
 
 def test_ass_highlights_each_word_and_offsets_time():
