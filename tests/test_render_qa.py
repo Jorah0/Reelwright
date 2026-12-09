@@ -110,6 +110,55 @@ def test_ducking_lowers_the_music_under_speech(tmp_path):
     assert abs(gap - plain_gap) < 2  # back to its set level in the pauses
 
 
+def test_music_bed_default_matches_today(tmp_path):
+    mus = tmp_path / "m.wav"
+    args, bed = media.music_bed(mus, {"music_volume": 0.15, "music_in": 0}, 5.0, 1)
+    assert args == ["-stream_loop", "-1", "-i", str(mus.resolve())]
+    assert bed == "[1:a]volume=0.150,atrim=0:5.000,asetpts=PTS-STARTPTS"
+
+
+def test_music_bed_seeks_and_fades_when_short(tmp_path):
+    need_ffmpeg()
+    mus = music_file(tmp_path / "m.wav", seconds=10)
+    args, bed = media.music_bed(mus, {"music_volume": 1.0, "music_in": 8}, 5.0, 1)
+    assert args == ["-ss", "8.000", "-i", str(mus.resolve())]
+    assert "afade=t=out:st=1.000:d=1.000,apad" in bed and bed.endswith("atrim=0:5.000,asetpts=PTS-STARTPTS")
+    _, long_enough = media.music_bed(mus, {"music_volume": 1.0, "music_in": 2}, 5.0, 1)
+    assert "afade" not in long_enough and "apad" not in long_enough
+
+
+def test_render_with_music_in_plays_the_snippet_then_fades_not_loops(tmp_path):
+    need_ffmpeg()
+    src, mus = speech_video(tmp_path / "src.mp4", speech="0"), music_file(tmp_path / "m.wav", seconds=3)
+    out = tmp_path / "o.mp4"
+    media.render(src, out, 0.0, 4.0, {"aspect": "9:16", "loudnorm": False, "music_volume": 1.0, "music_duck": False,
+                                      "music_in": 1.0}, META, None, music=mus)
+    start, after = band_db(out, 0.2, 0.9, 1000), band_db(out, 3.0, 3.9, 1000)
+    assert start > -40, start  # the snippet plays from the first frame
+    assert start - after >= 20, (start, after)  # ran out at 2 s and faded: no jump back to the start of the track
+    dur = float(subprocess.run([media.FFPROBE, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
+                                "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout.strip() or 0)
+    assert dur >= 3.9
+
+
+def test_music_in_and_meta_are_cleaned(tmp_path):
+    need_ffmpeg()
+    pid = "musicclamp"
+    (pipeline.pdir(pid) / "music").mkdir(parents=True, exist_ok=True)
+    music_file(pipeline.pdir(pid) / "music" / "m.wav", seconds=3)
+    clip = {"project_id": pid, "start": 0, "end": 10, "edit": {"music": ""}}
+    e = server.clean_edit({"music": "music/m.wav", "music_in": 999}, clip)  # picked and set in one PATCH
+    assert 2.4 <= e["music_in"] <= 2.5
+    clip["edit"]["music"] = "music/m.wav"
+    assert server.clean_edit({"music_in": -3}, clip)["music_in"] == 0
+    assert server.clean_edit({"music_in": 1.5}, {**clip, "edit": {"music": ""}})["music_in"] == 0  # no music: nothing to seek
+    meta = server.clean_edit({"music_meta": {"asset_id": "a1", "bpm": 120, "x": 1, "sections": [
+        {"name": "Drop", "t": 8, "d": 4, "junk": True}, "bad"] + [{"name": "S", "t": 0, "d": 1}] * 40}}, clip)["music_meta"]
+    assert set(meta) == {"asset_id", "bpm", "sections"} and meta["sections"][0] == {"name": "Drop", "t": 8.0, "d": 4.0}
+    assert len(meta["sections"]) == 32
+    assert server.clean_edit({"music_meta": None}, clip)["music_meta"] is None
+
+
 def test_fades_apply_to_the_music(tmp_path):
     need_ffmpeg()
     src, mus = speech_video(tmp_path / "src.mp4"), music_file(tmp_path / "m.wav")
@@ -608,3 +657,10 @@ def test_proxy_route_queues_one_job_and_the_editor_gets_the_proxy(tmp_path):
     speech_video(pipeline.pdir(small["id"]) / "source.mp4", 1)
     store.update("project", small["id"], {"source": "source.mp4", "status": "ready", "meta": media.probe(pipeline.pdir(small["id"]) / "source.mp4")})
     assert c.post(f"/api/projects/{small['id']}/proxy").json() == {"proxy": None, "needed": False}
+
+
+def test_music_bed_start_past_the_end_still_plays(tmp_path):
+    need_ffmpeg()
+    mus = music_file(tmp_path / "m.wav", seconds=3)  # a file replaced in place, shorter than the stored music_in
+    args, bed = media.music_bed(mus, {"music_volume": 1.0, "music_in": 10}, 5.0, 1)
+    assert args[:2] == ["-ss", "2.500"] and "afade=t=out:st=0.000:d=0.500" in bed

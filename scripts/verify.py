@@ -53,6 +53,8 @@ def steps(full: bool = False) -> list[tuple[str, list[str], bool]]:
         ("compile", [sys.executable, "-m", "compileall", "-q", "reelwright", "scripts", "tests"], True),
         ("secret scan", [sys.executable, "scripts/secret_scan.py"], True),
         ("ui syntax", ["node", "--check", "reelwright/static/app.js"], False),
+        ("ui syntax (music)", ["node", "--check", "reelwright/static/music.js"], False),
+        ("ui syntax (music page)", ["node", "--check", "reelwright/static/musicui.js"], False),
         ("lint", ["ruff", "check", "--select", "E9,F63,F7,F82,F401,F811,F841", "reelwright", "tests"], False),
         ("tests", [sys.executable, "-m", "pytest", "-q", "tests"], True),
     ]

@@ -32,7 +32,7 @@ CAPS = {"image": 30 << 20, "gif": 50 << 20, "video": 200 << 20, "sound": 50 << 2
 # licence code -> (label, attribution required, non-commercial or otherwise restricted). Online imports carry one.
 LICENCES = {"cc0": ("CC0", False, False), "cc-by": ("CC BY", True, False), "cc-by-nc": ("CC BY-NC", True, True),
             "sampling+": ("Sampling+", True, True), "giphy": ("GIPHY", True, False), "pixabay": ("Pixabay Content Licence", False, False),
-            "pexels": ("Pexels Licence", False, False)}
+            "pexels": ("Pexels Licence", False, False), "own": ("Own music", False, False)}  # own: Music tab exports
 DEFAULT_KEYS = {"volume": (0, 2), "x": (0, 1), "y": (0, 1), "w": (0.02, 1), "d": (0.1, 600)}
 
 # name: (lavfi source, extra audio filters, tags). Pure synthesis: sine sweeps, decays and shaped noise.
@@ -195,7 +195,7 @@ def _clean_source(src: dict | None) -> dict | None:
     if not isinstance(src, dict):
         return None
     out = {k: str(src.get(k) or "")[:500] for k in ("provider", "source_url", "licence", "author", "attribution_text", "downloaded_at")}
-    if out["licence"] not in LICENCES:
+    if out["licence"] not in LICENCES or out["licence"] == "own":  # "own": only the Music tab's export sets it (after this)
         out["licence"] = ""
     return out if out["provider"] or out["licence"] else None
 
@@ -430,9 +430,22 @@ def import_kit(zpath: Path) -> dict:
 # ---------- licences of the media a clip uses ----------
 
 def used(item: dict) -> list[dict]:
-    """The library assets a clip's (or long form's) overlays use, once each, in order."""
-    ids = dict.fromkeys(o.get("asset_id") for o in ((item.get("edit") or {}).get("overlays") or []) if o.get("asset_id"))
-    return [a for a in (store.get("asset", i) for i in ids) if a]
+    """The library assets a clip (or long form) uses: its overlays, its music from the library, its rendered
+    intro/outro, and what each was made from (a song's samples, a stretched copy's original): once each, in order."""
+    e = item.get("edit") or {}
+    todo = [o.get("asset_id") for o in (e.get("overlays") or [])] + [(e.get("music_meta") or {}).get("asset_id")]
+    todo += list((item.get("export") or {}).get("bumper_assets") or [])
+    out, seen = [], set()
+    while todo:
+        i = todo.pop(0)
+        if not isinstance(i, str) or i in seen:
+            continue
+        seen.add(i)
+        a = store.get("asset", i)
+        if a:
+            out.append(a)
+            todo += a.get("derived_from") or []
+    return out
 
 
 def attributions(item: dict) -> str:
@@ -446,7 +459,7 @@ def licence_issues(item: dict) -> list[dict]:
     """Pre-publish QA (qa.lint): a licence summary (level info), CC BY-NC media on a monetized channel and a missing
     attribution (warn). Media with no recorded source (own uploads, built-ins) is the creator's and isn't listed."""
     from . import config
-    src = [a for a in used(item) if (a.get("source") or {}).get("licence") in LICENCES]
+    src = [a for a in used(item) if (a.get("source") or {}).get("licence") in LICENCES.keys() - {"own"}]  # own music: the creator's
     if not src:
         return []
     count: dict[str, int] = {}

@@ -33,10 +33,12 @@ def _last(pattern: str, text: str) -> float | None:
         return None
 
 
-def measure(path: Path, has_audio: bool) -> str:
-    """ffmpeg's log of one decode with the detectors on (blackdetect, freezedetect, silencedetect, astats, ebur128)."""
+def measure(path: Path, has_audio: bool, span: list | None = None) -> str:
+    """ffmpeg's log of one decode with the detectors on (blackdetect, freezedetect, silencedetect, astats, ebur128);
+    span = [a, b] decodes only that part (the clip without its intro/outro cards)."""
     af = ["-af", "silencedetect=noise=-35dB:d=1.5,astats=metadata=0,ebur128=peak=true:framelog=verbose"] if has_audio else ["-an"]
-    r = subprocess.run([media.FFMPEG, "-hide_banner", "-nostats", *media.LOCAL_ONLY, "-i", str(path), "-vf",
+    cut = ["-ss", f"{span[0]:.3f}", "-t", f"{span[1] - span[0]:.3f}"] if span else []
+    r = subprocess.run([media.FFMPEG, "-hide_banner", "-nostats", *media.LOCAL_ONLY, *cut, "-i", str(path), "-vf",
                         "blackdetect=d=0.5:pix_th=0.10,freezedetect=n=-60dB:d=2", *af, "-f", "null", "-"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=media.NO_WINDOW, timeout=300)
     return r.stderr
@@ -146,12 +148,15 @@ def safe_zones(clip: dict, W: int, H: int) -> list[dict]:
     return out
 
 
-def lint(clip: dict, export_path: Path, platform: str | None = None, account: dict | None = None) -> list[dict]:
-    """Every issue of a finished render; platform = only the issues that matter there (plus the general ones)."""
+def lint(clip: dict, export_path: Path, platform: str | None = None, account: dict | None = None,
+         body: list | None = None) -> list[dict]:
+    """Every issue of a finished render; platform = only the issues that matter there (plus the general ones). body =
+    where the clip sits between its intro/outro: picture and sound are checked there (a still or silent card is meant),
+    length and size over the whole file that is posted."""
     path = Path(export_path)
     m = media.probe(path)
     norm = bool({**media.DEFAULT_EDIT, **(clip.get("edit") or {})}["loudnorm"])
-    issues = signal_issues(measure(path, m["has_audio"]), m["duration"], m["has_audio"], norm)
+    issues = signal_issues(measure(path, m["has_audio"], body), body[1] - body[0] if body else m["duration"], m["has_audio"], norm)
     issues += limits(m["duration"], path.stat().st_size, m["height"] > m["width"], account)
     issues += safe_zones(clip, m["width"], m["height"])
     from . import assets

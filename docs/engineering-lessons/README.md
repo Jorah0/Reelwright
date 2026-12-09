@@ -45,3 +45,6 @@ Approved by: <name, when adopted>
 | [0002](0002-cancel-must-restore-what-queueing-changed.md) | A state change made when a job is queued must be undone when it is canceled | test (`test_timeline`) | proposed |
 | [0003](0003-validate-pasted-text-where-it-is-saved.md) | Pasted settings (URLs, keys) are checked when saved, not left to fail deep inside a library | test (`test_providers`) | proposed |
 | [0004](0004-scripted-edits-on-crlf-files.md) | Heredocs mangle backslashes and CRLF files defeat naive replaces: edit with the editor tool or an asserting script | rule (CLAUDE.md) | proposed |
+| [0005](0005-reset-derived-edit-keys-when-their-source-changes.md) | A key derived from another (music start from music) is reset in the shared cleaner when its source changes, and the cleaner's output is valid input | test (`test_music`, `test_presets`) | proposed |
+| [0006](0006-posted-file-time-is-not-clip-time.md) | Once intros/outros are joined, the posted file isn't the clip: the export records where the clip sits and what was added, and QA, retention, montage and credits read that | test (`test_bumpers`) | proposed |
+| [0007](0007-pointer-math-in-css-pixels.md) | The app runs under CSS zoom: a click becomes a bar, step or value through `localXY`, never `clientX - rect.left` | test (`test_music_page`) | proposed |

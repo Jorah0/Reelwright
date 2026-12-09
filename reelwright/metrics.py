@@ -179,7 +179,7 @@ def _analytics(aid: str):
     return build("youtubeAnalytics", "v2", credentials=creds, cache_discovery=False)
 
 
-def youtube_retention(aid: str, video_id: str, start: str, length: float) -> dict:
+def youtube_retention(aid: str, video_id: str, start: str, length: float, body: list | None = None) -> dict:
     """The video's audience-retention curve, summarised by retention()."""
     if config.DEMO:
         raise RuntimeError("Demo mode: nothing is fetched from any platform.")
@@ -189,11 +189,13 @@ def youtube_retention(aid: str, video_id: str, start: str, length: float) -> dic
     res = _analytics(aid).reports().query(ids="channel==MINE", startDate=start, endDate=date.today().isoformat(),
                                           metrics="audienceWatchRatio", dimensions="elapsedVideoTimeRatio",
                                           filters=f"video=={video_id}").execute()
-    return retention(res.get("rows") or [], length)
+    return retention(res.get("rows") or [], length, body)
 
 
-def retention(rows: list, length: float) -> dict:
+def retention(rows: list, length: float, body: list | None = None) -> dict:
     """Rows of [elapsed ratio, audienceWatchRatio] -> {available, curve [[s, share]], hold_3s, drop_s, trim [start, end]}.
+    body = [a, b] where the clip sits in the posted file between its intro/outro: only that part is read, in clip time
+    (people leaving during an outro are no reason to end the clip earlier).
     hold_3s = share (of those there at the start) still watching at 3 s; drop_s = where the steepest exit after the
     first second happens; trim = the re-trim these suggest, in the same form as a creator's own (learn.trim_bias): start
     later when the opening loses people, end earlier when the last quarter empties out.
@@ -207,6 +209,10 @@ def retention(rows: list, length: float) -> dict:
         if math.isfinite(r) and math.isfinite(w):
             pts.append((r, w))
     pts.sort()
+    if body and length > 0 and float(body[1]) > float(body[0]):
+        a, b = float(body[0]), float(body[1])
+        pts = [((r * length - a) / (b - a), w) for r, w in pts if a <= r * length <= b + 1e-6]
+        length = b - a
     if len(pts) < 5 or length <= 0:
         return {"available": False, "reason": NO_CURVE_SHORT if length <= 180 else NO_CURVE}
     t = np.array([r * length for r, _ in pts])

@@ -891,7 +891,7 @@ def clip_keeps(clip: dict, e: dict, words: list[dict]) -> list | None:
 
 
 def _render_clip(clip: dict, prog) -> str:
-    from . import multicam
+    from . import bumpers, multicam
 
     pid = clip["project_id"]
     proj = store.get("project", pid)
@@ -904,6 +904,9 @@ def _render_clip(clip: dict, prog) -> str:
     size = media.output_size(e["aspect"], proj["meta"]["width"], proj["meta"]["height"])
     ass = None
     overlays = e["overlays"] or []
+    intro = bumpers.resolve(clip, proj)["intro"]
+    if intro and intro["mode"] == "overlay":  # shown over the clip's first seconds instead of before it
+        overlays = overlays + bumpers.overlays(intro, clip["end"] - clip["start"])
     texts = [o for o in overlays if o["kind"] in ("text", "emoji")]
     placed = []  # media overlays resolved to library files (a deleted asset just drops out of the render)
     for o in overlays:
@@ -934,6 +937,60 @@ def _render_clip(clip: dict, prog) -> str:
     return rel
 
 
+def _join_bumpers(clip: dict, rel: str) -> tuple[float, list | None, dict]:
+    """Join the clip's intro and outro (bumpers.resolve) around its rendered file, at its size and fps, in place.
+    Returns (intro seconds, [a, b] where the clip itself sits in the file or None without bumpers, {"assets": library
+    ids the bumpers put in the file (credits, licence checks), "skipped": names of bumpers that could not be rendered}).
+    A bumper that fails (a library file ffmpeg can't read) is left out: one broken outro must not fail every export."""
+    from . import bumpers
+    bs = bumpers.resolve(clip, store.get("project", clip["project_id"]))
+    info: dict = {"assets": [], "skipped": []}
+    intro = bs["intro"] if bs["intro"] and bs["intro"]["mode"] == "segment" else None
+    if bs["intro"] and not intro:  # an overlay intro is in the render already (_render_clip)
+        info["assets"] += bumpers.asset_ids(bs["intro"])
+    if not intro and not bs["outro"]:
+        return 0.0, None, info
+    f = pdir(clip["project_id"]) / rel
+    m = media.probe(f)
+    size, fps = (m["width"], m["height"]), m["fps"] or 30
+    norm = bool({**media.DEFAULT_EDIT, **clip["edit"]}["loudnorm"])
+    parts, made, done = [], [], {}
+    try:
+        for kind, b in (("intro", intro), ("clip", None), ("outro", bs["outro"])):
+            if kind == "clip":
+                parts.append(f)
+                continue
+            if not b:
+                continue
+            p = f.with_name(f".bumper_{clip['id']}_{kind}.mp4")
+            made.append(p)
+            try:
+                media.bumper_clip(b, *bumpers.files(b), p, size, fps, norm, assets.uploaded_font_files())
+            except Exception:
+                log.error("bumper", f"clip {clip['id']}: {kind} {b['id']} skipped")
+                info["skipped"].append(b["name"])
+                continue
+            parts.append(p)
+            done[kind] = b
+        if done:
+            try:
+                media.concat(parts, f, size, fps=fps)  # _encode writes a temp file: f is untouched if this fails
+            except Exception:
+                log.error("bumper", f"clip {clip['id']}: join skipped")
+                info["skipped"] += [b["name"] for b in done.values()]
+                done = {}
+    finally:
+        for p in made:
+            p.unlink(missing_ok=True)
+    if not done:
+        return 0.0, None, info
+    for b in done.values():
+        info["assets"] += bumpers.asset_ids(b)
+    info["assets"] = list(dict.fromkeys(info["assets"]))
+    a = float(done["intro"]["d"]) if "intro" in done else 0.0
+    return a, [a, round(a + m["duration"], 3)], info
+
+
 def card_of(e: dict) -> dict | None:
     """The edit's streamer card for rendering, its avatar resolved to the library file (a deleted one: the lettered circle)."""
     a = store.get("asset", str((e.get("streamer_card") or {}).get("avatar_asset_id") or "")) if e.get("streamer_card") else None
@@ -953,22 +1010,26 @@ def _export(job):
         store.update("clip", clip["id"], fn=lambda c: (c.get("export") or {}).update(progress=round(f, 3)))
 
     if clip.get("parts"):  # montage: render each part (if stale), then join
-        files = []
+        files, spans = [], []
         for i, part_id in enumerate(clip["parts"]):
             part = store.get("clip", part_id)
             if not part:
                 continue
             if not clip_export_current(part):
                 rel_p = _render_clip(part, lambda f, i=i: prog((i + f) / (len(clip["parts"]) + 1)))
-                store.update("clip", part_id, {"export": {"status": "done", "rev": part["rev"], "file": rel_p, "at": now_iso(), "progress": 1}})
+                _, body_p, info_p = _join_bumpers(part, rel_p)  # the part's own file is what it posts alone: with its bumpers
+                store.update("clip", part_id, {"export": {"status": "done", "rev": part["rev"], "file": rel_p, "at": now_iso(), "progress": 1,
+                                                          "body": body_p, "bumper_assets": info_p["assets"]}})
                 part = store.get("clip", part_id)
             files.append(pdir(part["project_id"]) / part["export"]["file"])
+            spans.append(part["export"].get("body"))  # the montage takes each part without its intro/outro
         if not files:
             raise RuntimeError("All clips in this montage were deleted.")
         rel = f"exports/{clip['id']}.mp4"
         first = store.get("project", clip["project_id"])["meta"]
         size = media.output_size(clip["edit"]["aspect"], first["width"], first["height"])
-        media.concat(files, pdir(clip["project_id"]) / rel, size, lambda f: prog((len(clip["parts"]) + f) / (len(clip["parts"]) + 1)))
+        media.concat(files, pdir(clip["project_id"]) / rel, size, lambda f: prog((len(clip["parts"]) + f) / (len(clip["parts"]) + 1)),
+                     spans=spans)
     else:
         rel = _render_clip(clip, prog)
     cover, cover_t = f"exports/{clip['id']}.jpg", None
@@ -976,14 +1037,24 @@ def _export(job):
         cover_t = covers.make(pdir(clip["project_id"]) / rel, pdir(clip["project_id"]) / cover)
     except Exception:
         log.error("cover", f"clip {clip['id']}")
+    intro_d, body, binfo = _join_bumpers(clip, rel)  # after the cover: an intro/outro card never becomes the thumbnail
+    if cover_t is not None:
+        cover_t = round(cover_t + intro_d, 3)
     issues = None
     try:  # the pre-publish check on the finished file (black/frozen frames, loudness, clipping, limits, safe zones)
         from . import qa
-        issues = qa.lint(clip, pdir(clip["project_id"]) / rel)
+        issues = qa.lint({**clip, "export": {**(clip.get("export") or {}), "bumper_assets": binfo["assets"]}},
+                         pdir(clip["project_id"]) / rel, body=body)
     except Exception:
         log.error("qa", f"clip {clip['id']}")
+    if binfo["skipped"]:
+        issues = (issues or []) + [{"code": "bumper_skipped", "level": "warn", "platform": None,
+                                    "msg": f"{n} was left out: it could not be rendered.",
+                                    "fix": "Check its picture, video or sound on the Music page, then render again."}
+                                   for n in binfo["skipped"]]
     store.update("clip", clip["id"], {"export": {"status": "done", "rev": rev, "file": rel, "at": now_iso(), "progress": 1,
-                                                 "parts": parts_signature(clip) if clip.get("parts") else None,
+                                                 "parts": parts_signature(clip) if clip.get("parts") else None, "body": body,
+                                                 "bumper_assets": binfo["assets"],
                                                  "cover": cover if cover_t is not None else None, "cover_t": cover_t, "qa": issues}})
     if store.get("clip", clip["id"])["rev"] != rev:  # edited while rendering: render the newer version too
         request_export(clip["id"])
@@ -1601,7 +1672,8 @@ def _retention(u: dict, notes: dict) -> None:
     except Exception:
         pass
     try:  # YouTube Analytics days are Pacific time: start a day early so the first hours aren't cut off
-        r = metrics.youtube_retention(aid, u["video_id"], (metrics.posted_at(u) - timedelta(days=1)).date().isoformat(), length)
+        r = metrics.youtube_retention(aid, u["video_id"], (metrics.posted_at(u) - timedelta(days=1)).date().isoformat(), length,
+                                      body=exp.get("body"))  # the clip itself, not its intro/outro
     except Exception as e:
         notes[aid] = f"Retention: {str(e)[:300]}" if not isinstance(e, metrics.MissingScope) else str(e)
         return

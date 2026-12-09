@@ -407,8 +407,8 @@ def _join(parts: list[Path], out: Path, e: dict, music: Path | None, has_audio: 
     args = [media.FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "parts.txt"]
     af = media.LOUDNORM if e["loudnorm"] else "anull"
     if music:  # the parts fade the voice already; the music fades here, with the mix, after the loudness pass
-        args += ["-stream_loop", "-1", "-i", str(music.resolve())]
-        bed = f"[1:a]volume={float(e['music_volume']):.3f},atrim=0:{total:.3f},asetpts=PTS-STARTPTS"
+        music_args, bed = media.music_bed(music, e, total, 1)  # the clip render's music_in / run-out fade too
+        args += music_args
         fi, fo = float(e["fade_in"]), float(e["fade_out"])
         tail = ([af] if e["loudnorm"] else []) + ([f"afade=t=in:st=0:d={fi:.2f}"] if fi > 0 else []) + \
             ([f"afade=t=out:st={max(total - fo, 0):.2f}:d={fo:.2f}"] if fo > 0 else [])

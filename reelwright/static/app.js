@@ -1681,6 +1681,11 @@ function Editor(pid) {
         case "facecam": busy("Detecting facecam…"); try { replaceClip(await api(`/api/clips/${c.id}/facecam`, { method: "POST" })); toast("Facecam found — split-screen layout applied.", "ok"); } finally { renderTab(); } break;
         case "music": $("#musicf").click(); break;
         case "nomusic": patchClip(c.id, { edit: { music: "" } }); renderTab(); break;
+        case "musiclib": await pickLibraryMusic(c); break;
+        case "musicfit": busy();
+          try { replaceClip(await api(`/api/clips/${c.id}/music/fit`, { body: { section: $("#ed-fitsec")?.value || null } })); toast("Music fitted to the clip.", "ok"); }
+          finally { renderTab(); }
+          break;
         case "ask": {
           const txt = $("#askq").value.trim(); if (!txt) return;
           busy();
@@ -1796,6 +1801,93 @@ function Editor(pid) {
   const slider = (key, label, min, max, step, v, unit = "") => `<label class="slider"><span>${label}</span><input type="range" data-k="${key}" min="${min}" max="${max}" step="${step}" value="${v}"><output>${(+v).toFixed(step < 0.1 ? 2 : 1)}${unit}</output></label>`;
   const seg = (k, cur, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${String(cur) === String(v) ? "on" : ""}" data-act="set" data-k="${k}" data-v="${v}">${l}</button>`).join("")}</div>`;
 
+  // ----- the clip's music: pick from the library, choose which part plays (music_in), fit its drop to the clip -----
+  const musicInfo = {}; // file -> { len, wave }: its library asset's when it has one, else read from the file
+  async function musicLen(c) {
+    const e = c.edit, key = e.music;
+    if (!musicInfo[key]) {
+      const a = e.music_meta?.asset_id ? (await api("/api/assets").catch(() => [])).find((x) => x.id === e.music_meta.asset_id) : null;
+      const len = a?.duration || await new Promise((res) => {
+        const au = new Audio(`/files/${E.pid}/${e.music}`);
+        au.preload = "metadata"; au.onloadedmetadata = () => res(au.duration); au.onerror = () => res(0);
+      });
+      musicInfo[key] = { len: +len || 0, wave: a?.waveform ? `/assets/${encodeURI(a.waveform)}` : "" };
+    }
+    return musicInfo[key];
+  }
+  // ponytail: cuts and speed only; silence removal (server-side keeps) shortens the output more, so this errs long
+  const clipOutLen = (c) => (c.end - c.start - (c.edit.cuts || []).reduce((n, [a, b]) => n + Math.max(0, Math.min(b, c.end) - Math.max(a, c.start)), 0)) / (+c.edit.speed || 1);
+  async function musicStrip(c) {
+    const box = $("#ed-music"), e = c.edit, { len, wave } = await musicLen(c);
+    if (!len || $("#ed-music") !== box || selClip()?.id !== c.id) return; // unreadable, or the panel was redrawn meanwhile
+    const clipLen = clipOutLen(c), secs = e.music_meta?.sections || [], pct = (t) => `${(100 * t / len).toFixed(2)}%`;
+    let at = Math.min(+e.music_in || 0, Math.max(0, len - 0.5));
+    box.innerHTML = `<div class="ed-snip" id="ed-snip" ${wave ? `style="background-image:url('${esc(wave)}')"` : ""} title="Drag the window to choose which part of the music plays">
+        ${secs.map((x) => `<span class="ed-snip-sec" style="left:${pct(x.t)}">${esc(x.name)}</span>`).join("")}
+        <div class="ed-snip-win" role="slider" tabindex="0" aria-label="Where the music starts" aria-valuemin="0" aria-valuemax="${(len - 0.5).toFixed(1)}"
+          style="left:${pct(at)};width:${pct(Math.min(clipLen, len))}"></div></div>
+      <div class="row wrap gap-s" style="font-size:12px"><span class="muted grow" id="ed-snip-at"></span>
+        ${secs.length ? `<select id="ed-fitsec" aria-label="Section to land on the clip's biggest moment" style="width:auto"><option value="">The drop / loudest part</option>${secs.map((x) => `<option>${esc(x.name)}</option>`).join("")}</select>` : ""}
+        <button class="btn xs" data-act="musicfit" title="Start the music so its drop (or the section picked) lands on the clip's biggest moment">Fit to clip</button></div>
+      <div class="muted" style="font-size:12px" id="ed-snip-out"></div>`;
+    const win = $(".ed-snip-win", box), show = () => {
+      win.style.left = pct(at);
+      win.setAttribute("aria-valuenow", at.toFixed(1)); win.setAttribute("aria-valuetext", `starts at ${fmt(at)}`);
+      $("#ed-snip-at").textContent = `Plays from ${fmt(at)} of ${fmt(len, 0)}`;
+      $("#ed-snip-out").textContent = len - at < clipLen ? `The music runs out ${fmt(len - at)} into the clip and fades out there.` : "";
+    };
+    const set = (t) => { at = +Math.min(Math.max(t, 0), Math.max(0, len - 0.5)).toFixed(2); show(); patchClip(c.id, { edit: { music_in: at } }, 400); };
+    show();
+    win.onkeydown = (ev) => {
+      const d = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+      if (d) { ev.preventDefault(); set(at + d * (ev.shiftKey ? 5 : 0.5)); }
+    };
+    win.onpointerdown = (ev) => {
+      const w = $("#ed-snip").getBoundingClientRect().width, x0 = ev.clientX, t0 = at;
+      win.setPointerCapture(ev.pointerId);
+      win.onpointermove = (m) => set(t0 + ((m.clientX - x0) / w) * len);
+      win.onpointerup = () => { win.onpointermove = win.onpointerup = null; };
+    };
+  }
+  // Intro / Outro for this clip (made in the Music tab): Automatic = its category's, else the default; joined at render.
+  async function bumperPicks(c) {
+    const box = $("#ed-bumpers");
+    const [bps, r] = await Promise.all([api("/api/bumpers"), api("/api/bumpers/rules")]).catch(() => []);
+    if (!bps || !box || $("#ed-bumpers") !== box || selClip()?.id !== c.id) return; // failed, or the panel was redrawn
+    const e = selClip().edit, vt = vtOf(E.proj), name = (id) => bps.find((b) => b.id === id)?.name;
+    box.innerHTML = ["intro", "outro"].map((k) => {
+      const rule = r.by_type?.[vt]?.[k] || "default", auto = rule === "none" ? null : rule === "default" ? r[k] : rule;
+      const v = e[k] || "auto";
+      return `<label class="field">${k === "intro" ? "Intro" : "Outro"}<select data-k="${k}">
+        <option value="auto" ${v === "auto" ? "selected" : ""}>Automatic (${esc(name(auto) || "none")})</option>
+        <option value="none" ${v === "none" ? "selected" : ""}>None</option>
+        ${bps.filter((b) => b.kind === k).map((b) => `<option value="${esc(b.id)}" ${v === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></label>`;
+    }).join("") + `<span class="muted" style="font-size:12px">Added when the clip renders. Make intros and outros in the Music tab.</span>`;
+  }
+
+  async function pickLibraryMusic(c) {
+    const own = (a) => a.source?.provider === "reelwright-music";
+    const all = (await api("/api/assets")).filter((a) => a.kind === "sound").sort((a, b) => own(b) - own(a));
+    modal(`<h2>Music from your library</h2>${all.length ? `<div class="stack mlib">${all.map((a) => `<button class="card row mlib-row" data-aid="${esc(a.id)}">
+        ${a.waveform ? `<img src="/assets/${esc(encodeURI(a.waveform))}" alt="" class="mlib-wave">` : ""}
+        <span class="grow"><b>${esc(a.name)}</b><span class="dim"> ${fmt(a.duration || 0, 0)}${a.music ? ` · ${esc(a.music.bpm)} BPM · ${esc((a.music.sections || []).map((x) => x.name).join(" / "))}` : ""}</span></span>
+        ${own(a) ? `<span class="pill ok">Your music</span>` : ""}</button>`).join("")}</div>`
+      : `<div class="empty"><b>No music in the library yet</b>Make a song in the <a href="#/music">Music</a> tab and export it, or add sounds to the media library in Clip Studio.</div>`}
+      <div class="foot"><button class="btn" data-close>Cancel</button></div>`, (m, close) => {
+      m.onclick = async (ev) => {
+        const b = ev.target.closest("[data-aid]");
+        if (!b) return;
+        b.disabled = true;
+        try {
+          replaceClip(await api(`/api/clips/${c.id}/music/library`, { body: { asset_id: b.dataset.aid } }));
+          close();
+          toast("Music added — drag the window under it to choose which part plays.", "ok");
+          renderTab();
+        } catch (err) { fail(err); b.disabled = false; }
+      };
+    });
+  }
+
   function renderInspector(el) {
     const c = selClip();
     if (!c) { el.innerHTML = `<div class="empty"><b>No clip selected</b>Pick a clip from AI Clips, select transcript words, or mark In/Out on the timeline.</div>`; return; }
@@ -1860,11 +1952,13 @@ function Editor(pid) {
         ${slider("volume", "Voice volume", 0, 3, 0.05, e.volume, "×")}
         <label class="switch"><input type="checkbox" data-k="loudnorm" ${e.loudnorm ? "checked" : ""}> Normalize loudness (−14 LUFS)</label>
         <label class="switch"><input type="checkbox" data-k="denoise" ${e.denoise ? "checked" : ""}> Reduce background noise</label>
-        <div class="row wrap"><button class="btn sm" data-act="music">♫ ${e.music ? "Replace music" : "Add background music"}</button>${e.music ? `<span class="muted" style="font-size:12px">${esc(e.music.split("/").pop())}</span><button class="btn xs ghost" data-act="nomusic">Remove</button>` : ""}
+        <div class="row wrap"><button class="btn sm" data-act="music">♫ ${e.music ? "Replace music" : "Add background music"}</button><button class="btn sm" data-act="musiclib" title="Songs you made in the Music tab, and sounds in the media library">♫ From music library</button>${e.music ? `<span class="muted" style="font-size:12px">${esc(e.music.split("/").pop())}</span><button class="btn xs ghost" data-act="nomusic">Remove</button>` : ""}
           <input type="file" id="musicf" accept="audio/*" hidden></div>
+        ${e.music ? `<div id="ed-music" class="stack" style="gap:6px"></div>` : ""}
         ${e.music ? slider("music_volume", "Music level", 0, 1, 0.01, e.music_volume) : ""}
         ${e.music ? `<label class="switch"><input type="checkbox" data-k="music_duck" ${e.music_duck !== false ? "checked" : ""}> Duck the music under the voice</label>` : ""}
         <div class="row wrap"><span class="muted" style="font-size:12.5px">Bleep swearing</span>${seg("bleep", e.bleep || "off", [["off", "Off"], ["beep", "Beep"], ["mute", "Mute"]])}</div>
+        <div id="ed-bumpers" class="row wrap" style="gap:8px"></div>
       </div>
       <div class="sec" data-tool="motion"><h3>Motion</h3>
         ${slider("speed", "Speed", 0.5, 2, 0.05, e.speed, "×")}${slider("fade_in", "Fade in", 0, 3, 0.1, e.fade_in, "s")}${slider("fade_out", "Fade out", 0, 3, 0.1, e.fade_out, "s")}
@@ -1896,6 +1990,8 @@ function Editor(pid) {
       }
     };
     $("#askq").onkeydown = (ev) => { if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("[data-act=ask]").click(); };
+    if (e.music) musicStrip(c);
+    bumperPicks(c);
     const kind = E.tsk || "caption", cur = () => selClip() || c, [OW, OH] = SIZES[e.aspect] || [video?.videoWidth || 1920, video?.videoHeight || 1080];
     textStyleEditor($("#ed-ts"), { get: (k) => cur().edit[`${kind}_${k}`], set: (k, v) => patchClip(cur().id, { edit: { [`${kind}_${k}`]: v } }, 450),
       def: tsDefaults(kind, e, OW, OH), sample: kind === "title" ? e.title_text || "Title card" : kind === "sticker" ? e.sticker_text || "@yourchannel" : kind === "headline" ? e.headline?.text || "Your headline" : "Captions look like this" });
@@ -3517,14 +3613,16 @@ function Studio(cid) {
     if (!dip && op < 0.999 && $("#st-fx")) { dip = Object.assign(document.createElement("div"), { id: "st-dip", className: "st-dip" }); $("#st-fx").prepend(dip); } // buildFx rebuilds #st-fx
     if (dip) { const o = (1 - op).toFixed(3); if (dip.style.opacity !== o) dip.style.opacity = o; dip.hidden = op > 0.999; }
   }
-  function syncMusic(rel) { // the music bed in the preview: starts with the output, loops, at the clip's music volume
+  function syncMusic(rel) { // the music bed in the preview: from edit.music_in, with the output, at the clip's music volume
     const e = c().edit;
     if (!e.music) { if (T.music) { T.music.pause(); T.music = null; } return; }
     if (!T.music || T.music._f !== e.music) { T.music?.pause(); T.music = Object.assign(new Audio(`/files/${pid()}/${e.music}`), { _f: e.music, loop: true, muted: !!TP.muted.music }); }
-    const au = T.music; au.volume = Math.min(Math.max(+e.music_volume || 0, 0), 1);
+    const au = T.music, from = +e.music_in || 0; au.volume = Math.min(Math.max(+e.music_volume || 0, 0), 1);
+    au.loop = !from; // as the render: from the top it loops; a picked snippet plays once and fades where it runs out
     if (video.paused || T.mode !== "output") { if (!au.paused) au.pause(); return; }
-    const want = outAt(rel) / (+e.speed || 1), d = au.duration || 0;
-    if (d && Math.abs(au.currentTime - (want % d)) > 0.3) au.currentTime = want % d;
+    const want = outAt(rel) / (+e.speed || 1), d = au.duration || 0, at = from ? from + want : d ? want % d : want;
+    if (d && from && at >= d) { if (!au.paused) au.pause(); return; }
+    if (d && Math.abs(au.currentTime - at) > 0.3) au.currentTime = at;
     if (au.paused) au.play().catch(() => {});
   }
   const spanLabel = () => { $("#st-span").textContent = `${fmt(c().start)} → ${fmt(c().end)} · ${(c().end - c().start).toFixed(1)}s`; };

@@ -885,6 +885,112 @@ def assist(instruction: str, clip: dict, edit: dict, segments: list[dict], durat
     return patch.model_dump(exclude_none=True)
 
 
+# ---------- Music Maker: the AI writes notes into the song editor (music.py validates every reply) ----------
+
+class MusicNote(BaseModel):
+    s: int = Field(description="step in the pattern, 16 steps a bar")
+    p: int = Field(description="drums: drum lane index; synths: MIDI pitch")
+    l: int = Field(description="length in steps (≥1)")  # noqa: E741
+    v: float = Field(description="velocity 0-1")
+
+
+class MusicPattern(BaseModel):
+    id: str = Field(description="pattern id, letters/digits/_/-; reuse an existing id to change that pattern")
+    steps: int = Field(description="pattern length in steps (16 = 1 bar, 64 = 4 bars)")
+    notes: list[MusicNote]
+
+
+class MusicTrack(BaseModel):
+    id: Optional[str] = Field(default=None, description="an existing track id to change it; omit for a new track")
+    name: str
+    kind: Literal["drums", "synth"]
+    instrument: str = Field(description="drums: classic | trap | lofi; synth: bass | sub808 | lead | pluck | pad | keys")
+    patterns: list[MusicPattern]
+
+
+class MusicSection(BaseModel):
+    name: str
+    bar: int
+    bars: int
+
+
+class MusicPlacement(BaseModel):
+    track: str
+    pattern: str
+    bar: int
+    bars: int = Field(description="bars it plays; a longer span repeats the pattern")
+
+
+class MusicPatch(BaseModel):
+    explanation: str = Field(description="at most 3 sentences: what you wrote and why")
+    bpm: Optional[float] = None
+    key: Optional[str] = None
+    scale: Optional[str] = None
+    bars: Optional[int] = None
+    sections: Optional[list[MusicSection]] = None
+    tracks: Optional[list[MusicTrack]] = None
+    arrangement: Optional[list[MusicPlacement]] = Field(default=None, description="the whole arrangement, when you change it")
+
+
+MUSIC_SYSTEM = """You are the arranger inside Reelwright's Music tab, writing ORIGINAL music for short videos. Reply with
+changes to the creator's song as notes on a grid: 16 steps per bar, 4 beats per bar. Drum tracks use the drum lane index
+as p: {lanes}. Synth tracks use MIDI pitch as p, in the song's key and scale unless asked otherwise. Keys: {keys}.
+Scales: {scales}. Only include what you change; reuse track and pattern ids to change them.
+Sample tracks (kind "sample") play the creator's own audio chopped into slices: their p is a slice number, from 0 to
+one less than the number of slices. You may write patterns for an existing sample track (keep its id), but never add a
+sample track, and leave automation ("auto") as it is.
+Never reproduce or closely paraphrase any existing song's melody, hook, chord sequence as a whole, lyrics or recording.
+When the creator names an artist, producer or song, use only general traits of the style (tempo range, drum feel,
+harmony, sound palette, arrangement habits), write something new, and say in the explanation that you did so.
+Shape of a full song, for reference: {example}"""
+
+
+def music_assist(instruction: str, song: dict, scope: dict) -> dict:
+    """The AI's proposal for `song` (scope: {kind: song|track|pattern, track?, pattern?}), merged into a copy of it:
+    {"song": not yet validated (music.clean_song does that), "explanation"}. Nothing is saved here."""
+    import json
+
+    from . import music
+
+    system = MUSIC_SYSTEM.format(lanes=", ".join(f"{i}={n}" for i, n in enumerate(music.DRUM_LANES)), keys=" ".join(music.KEYS),
+                                 scales=", ".join(music.SCALES), example=json.dumps(music.TEMPLATES["trap"], separators=(",", ":")))
+    kind = scope.get("kind") if scope.get("kind") in ("song", "track", "pattern") else "song"
+    focus = {"song": "the whole song", "track": f"only track {scope.get('track')!r}",
+             "pattern": f"only pattern {scope.get('pattern')!r} of track {scope.get('track')!r}"}[kind]
+    slim = {k: song[k] for k in ("bpm", "key", "scale", "bars", "sections", "tracks", "arrangement")}
+    reply = _ask(system, (f"Current song: {json.dumps(slim, separators=(',', ':'))}",
+                          f"Change {focus}.\nRequest: {instruction[:2000]}"), MusicPatch, effort="medium")
+    out = {**song, "tracks": [{**t, "patterns": dict(t["patterns"])} for t in song["tracks"]]}
+    tracks = {t["id"]: t for t in out["tracks"]}
+    for t in reply.tracks or []:
+        pats = {p.id: {"steps": p.steps, "notes": [n.model_dump() for n in p.notes]} for p in t.patterns}
+        if kind != "song":  # the reply's track for the scoped one: the same id, else its first track
+            if t.id != scope.get("track") and any(x.id == scope.get("track") for x in reply.tracks or []):
+                continue
+            mine = tracks.get(scope.get("track"))
+            if not mine:
+                break
+            if kind == "pattern":  # only the scoped pattern: the same id, else the reply's first pattern
+                pats = {scope.get("pattern"): pats.get(scope.get("pattern")) or next(iter(pats.values()), None)}
+                pats = {k: v for k, v in pats.items() if v}
+            mine["patterns"].update(pats)
+            break
+        if t.id in tracks:
+            tracks[t.id]["patterns"].update(pats)
+            tracks[t.id].update(name=t.name, instrument=t.instrument)
+        else:
+            out["tracks"].append({"id": t.id, "name": t.name, "kind": t.kind, "instrument": t.instrument, "patterns": pats})
+    if kind == "song":
+        for k in ("bpm", "key", "scale", "bars"):
+            if getattr(reply, k) is not None:
+                out[k] = getattr(reply, k)
+        if reply.sections is not None:
+            out["sections"] = [s.model_dump() for s in reply.sections]
+        if reply.arrangement is not None:
+            out["arrangement"] = [a.model_dump() for a in reply.arrangement]
+    return {"song": out, "explanation": reply.explanation[:600]}
+
+
 class PlanEdit(BaseModel):
     speed: Optional[float] = None
     brightness: Optional[float] = None

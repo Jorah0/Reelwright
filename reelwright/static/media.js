@@ -5,7 +5,7 @@
 (function (root) {
   "use strict";
   const RECENT = "rw.media.recent";
-  const LIC = { "cc0": "CC0", "cc-by": "CC BY", "cc-by-nc": "CC BY-NC", "sampling+": "Sampling+", "giphy": "GIPHY", "pixabay": "Pixabay", "pexels": "Pexels" };
+  const LIC = { "cc0": "CC0", "cc-by": "CC BY", "cc-by-nc": "CC BY-NC", "sampling+": "Sampling+", "giphy": "GIPHY", "pixabay": "Pixabay", "pexels": "Pexels", "own": "Own music" };
   const KIND = { gif: "GIFs", sticker: "Stickers", sound: "Sounds", image: "Photos", video: "Videos" };
   const recentIds = () => { try { const v = JSON.parse(localStorage[RECENT] || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } };
   function used(id) { try { localStorage[RECENT] = JSON.stringify([id, ...recentIds().filter((x) => x !== id)].slice(0, 12)); } catch { /* private mode */ } }

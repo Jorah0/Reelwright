@@ -101,6 +101,9 @@ DEFAULT_EDIT = {
     "remove_silence": False,  # AI jump cuts
     "remove_fillers": False,  # cut "um", "uh"… (word timestamps)
     "music": "", "music_volume": 0.15,
+    "music_in": 0.0,          # seconds into the music where the clip's music starts (0 = the start, looped as before)
+    "music_meta": None,       # {asset_id, bpm, sections: [{name, t, d}]} of a library track, copied when it was picked
+    "intro": "auto", "outro": "auto",  # bumper joined at render: auto (category, else default), none, or a bumper id
     "follow": False,          # crop follows the tracked subject (edit["track"], see track.py) instead of crop_x/crop_y
     "words": None,            # caption words override [{s, e, w}] (absolute source seconds); None = the transcript's
     "framing": None,          # follow framing {"offset_y": headroom, "zoom": base zoom}; see track.crop_filter
@@ -951,7 +954,7 @@ def build_filters(edit: dict, sw: int, sh: int, out_dur: float, has_subs: bool, 
                   has_audio: bool = True, music: bool = False, fps: float = 30, overlays=None,
                   fontsdir: bool = False, feeds: dict | None = None, headline: dict | None = None,
                   bleeps: list | None = None, effects: list | None = None,
-                  sections: list | None = None) -> tuple[str, tuple[int, int]]:
+                  sections: list | None = None, bed: str | None = None) -> tuple[str, tuple[int, int]]:
     """One filter_complex producing [v] (and [a] when there is any audio). keeps_rel = jump-cut ranges relative to the clip.
     feeds = extra camera-angle inputs for split-screen regions, {angle id: (input index, offset s, width, height)}.
     headline = a headline_spec(...): its band (push) letterboxes the picture, a glass theme blurs the video under its bar;
@@ -1041,7 +1044,7 @@ def build_filters(edit: dict, sw: int, sh: int, out_dur: float, has_subs: bool, 
         af.append(f"afade=t=in:st=0:d={fi:.2f}")
     if fo > 0:
         af.append(f"afade=t=out:st={max(out_dur - fo, 0):.2f}:d={fo:.2f}")
-    bed = f"[1:a]volume={float(e['music_volume']):.3f},atrim=0:{out_dur:.3f},asetpts=PTS-STARTPTS"
+    bed = bed or f"[1:a]volume={float(e['music_volume']):.3f},atrim=0:{out_dur:.3f},asetpts=PTS-STARTPTS"  # render: music_bed
     chain = ",".join(af) or "anull"
     sfx = [o for o in overlays or [] if o["kind"] == "sound" or o["kind"] == "video" and o.get("audio") and o.get("volume", 1) > 0]
     stereo = "aresample=48000,aformat=channel_layouts=stereo"
@@ -1061,6 +1064,28 @@ def build_filters(edit: dict, sw: int, sh: int, out_dur: float, has_subs: bool, 
     elif has_audio:
         g += f";{asrc}{chain}[a]"
     return g, (W, H)
+
+
+def audio_length(p: Path) -> float:
+    """A sound file's duration in seconds (0 when ffprobe can't tell)."""
+    d = json.loads(_run([FFPROBE, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(p)]).stdout)
+    return _num(d.get("format", {}).get("duration"))
+
+
+def music_bed(music: Path, e: dict, out_dur: float, idx: int) -> tuple[list[str], str]:
+    """The music input's ffmpeg args and its bed chain (no output label), shared by the clip render and the long form.
+    music_in 0: the track loops from its start, as it always has. music_in > 0: it starts there and, when what's left
+    is shorter than the video, fades out over its last second and stays silent: no jump back to the top mid-clip."""
+    tail = f"atrim=0:{out_dur:.3f},asetpts=PTS-STARTPTS"
+    vol = f"[{idx}:a]volume={float(e['music_volume']):.3f}"
+    start = float(e.get("music_in") or 0)
+    if start <= 0:
+        return ["-stream_loop", "-1", "-i", str(music.resolve())], f"{vol},{tail}"
+    length = audio_length(music)
+    start = min(start, max(0.0, length - 0.5))  # a file replaced in place, shorter than the stored start, still plays
+    avail = length - start
+    fade = f"afade=t=out:st={max(avail - 1, 0):.3f}:d={min(1.0, max(avail, 0.01)):.3f},apad," if avail < out_dur else ""
+    return ["-ss", f"{start:.3f}", "-i", str(music.resolve())], f"{vol},{fade}{tail}"
 
 
 DUCK = "sidechaincompress=threshold=0.03:ratio=8:attack=15:release=350"  # ~-12 dB on the music under normal speech
@@ -1923,12 +1948,13 @@ def render(src: Path, out: Path, start: float, end: float, edit: dict, meta: dic
     m = (lambda t: remap(t, keeps)) if keeps else (lambda t: t - start)
     spans = [(m(a) / float(e["speed"]), m(b) / float(e["speed"])) for a, b in bleeps or []]
     spans = [(max(a, 0.0), min(b, out_dur)) for a, b in spans if b - a > 0.02 and b > 0 and a < out_dur]  # a cut word: gone
+    music_args, bed = music_bed(music, e, out_dur, 1) if music else ([], None)  # the music is always input 1
     graph, _ = build_filters(e, meta["width"], meta["height"], out_dur, bool(ass), keeps_rel, has_audio,
                              bool(music), meta.get("fps") or 30, placed, bool(ass and fonts), feeds=feeds, headline=headline,
                              bleeps=spans, effects=[w for w in effect_windows(e.get("effects"), start, keeps, float(e["speed"]))
                                                     if w["a"] < out_dur] or None,
                              sections=[w for w in section_windows(e.get("layout_segments"), start, keeps, float(e["speed"]))
-                                       if w["a"] < out_dur] or None)
+                                       if w["a"] < out_dur] or None, bed=bed)
     work = out.parent / f".work_{out.stem}"
     work.mkdir(parents=True, exist_ok=True)
     try:
@@ -1939,8 +1965,7 @@ def render(src: Path, out: Path, start: float, end: float, edit: dict, meta: dic
                 for f in fonts:
                     shutil.copy(f, work / "fonts" / Path(f).name)
         args = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(src.resolve())]
-        if music:
-            args += ["-stream_loop", "-1", "-i", str(music.resolve())]
+        args += music_args
         args += extra + ["-filter_complex", graph, "-map", "[v]"]
         if has_audio or music or any(o["kind"] == "sound" or o["audio"] for o in placed):
             args += ["-map", "[a]", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"]
@@ -1949,25 +1974,77 @@ def render(src: Path, out: Path, start: float, end: float, edit: dict, meta: dic
         shutil.rmtree(work, ignore_errors=True)
 
 
-def concat(files: list[Path], out: Path, size: tuple[int, int], progress=None) -> None:
-    """Montage: join rendered clips (normalised to one size; clips without sound get a silent track)."""
+def concat(files: list[Path], out: Path, size: tuple[int, int], progress=None, fps: float = 30, spans: list | None = None) -> None:
+    """Montage / intro + clip + outro: join rendered files (normalised to one size and fps; files without sound get a
+    silent track). spans[i] = [a, b] keeps only that part of file i (a montage part without its intro/outro)."""
     W, H = size
     args, parts, total, idx = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"], [], 0.0, 0
-    for f in files:
+    for i, f in enumerate(files):
         m = probe(f)
-        total += m["duration"]
-        args += ["-i", str(f.resolve())]
+        span = (spans or [None] * len(files))[i]
+        dur = span[1] - span[0] if span else m["duration"]
+        total += dur
+        args += (["-ss", f"{span[0]:.3f}", "-t", f"{dur:.3f}"] if span else []) + ["-i", str(f.resolve())]
         v = idx
         idx += 1
         if m["has_audio"]:
             a = f"[{v}:a]"
         else:
-            args += ["-f", "lavfi", "-t", f"{m['duration']:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            args += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
             a = f"[{idx}:a]"
             idx += 1
         parts.append((v, a))
-    g = ";".join(f"[{v}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30[v{i}];"
+    g = ";".join(f"[{v}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps}[v{i}];"
                  f"{a}aresample=48000,aformat=channel_layouts=stereo[a{i}]" for i, (v, a) in enumerate(parts))
     g += ";" + "".join(f"[v{i}][a{i}]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=1[v][a]"
     _encode(args + ["-filter_complex", g, "-map", "[v]", "-map", "[a]", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"],
             out, out.parent, total, progress)
+
+
+def bumper_clip(b: dict, visual: Path | None, visual_kind: str | None, sound: Path | None, out: Path,
+                size: tuple[int, int], fps: float, loudnorm: bool, fonts: list) -> None:
+    """One intro/outro segment (bumpers.py) at the clip's size and fps, exactly b["d"] s: a library picture (held), video
+    or gif (its last frame held when short), else a colour card with its text (libass, like captions). Sound: the picked
+    sound, else a video's own sound, else silence; faded out over its last 0.3 s, loudness-normalised like the clip."""
+    W, H, d = size[0], size[1], float(b["d"])
+    work = out.parent / f".work_{out.stem}"
+    work.mkdir(parents=True, exist_ok=True)
+    args = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"]
+    fit = f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    try:
+        if visual and visual_kind == "image":
+            args += ["-loop", "1", "-framerate", f"{fps}", "-t", f"{d:.3f}", "-i", str(visual.resolve())]
+            v = f"[0:v]{fit}"
+        elif visual and visual_kind in ("video", "gif"):
+            args += ["-t", f"{d:.3f}", "-i", str(visual.resolve())]
+            v = f"[0:v]{fit},tpad=stop_mode=clone:stop_duration={d:.3f}"
+        else:  # the colour card (also a picture/video whose library file was removed)
+            card = (b.get("visual") or {}).get("color") or "#000000"
+            args += ["-f", "lavfi", "-i", f"color=c=0x{card[1:]}:s={W}x{H}:r={fps}:d={d:.3f}"]
+            v = "[0:v]setsar=1"
+            text = (b.get("visual") or {}).get("text") or ""
+            if text:
+                (work / "card.ass").write_text(build_ass([], 0.0, d, 1.0, (W, H), captions=False, overlays=[
+                    {"kind": "text", "text": text, "t": 0.0, "d": d, "x": 0.5, "y": 0.5, "w": 0.8, "anim": "fade"}]), "utf-8")
+                if fonts:
+                    (work / "fonts").mkdir(exist_ok=True)
+                    for f in fonts:
+                        shutil.copy(f, work / "fonts" / Path(f).name)
+                v += ",subtitles=card.ass" + (":fontsdir=fonts" if fonts else "")
+        v += f",fps={fps},format=yuv420p,trim=duration={d:.3f},setpts=PTS-STARTPTS[v]"
+        if sound:
+            args += ["-i", str(sound.resolve())]
+            a_in = "[1:a]"
+        elif visual and visual_kind == "video" and probe(visual)["has_audio"]:
+            a_in = "[0:a]"
+        else:
+            args += ["-f", "lavfi", "-t", f"{d:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            a_in = "[1:a]"
+        fo = min(0.3, d / 2)
+        a = (f"{a_in}atrim=0:{d:.3f},asetpts=PTS-STARTPTS,afade=t=out:st={d - fo:.3f}:d={fo:.3f}"
+             + (f",{LOUDNORM}" if loudnorm and (sound or a_in == "[0:a]") else "")  # not over silence
+             + f",aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:{d:.3f}[a]")
+        _encode(args + ["-filter_complex", f"{v};{a}", "-map", "[v]", "-map", "[a]", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-t", f"{d:.3f}"], out, work, d, None)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

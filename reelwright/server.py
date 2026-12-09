@@ -924,6 +924,29 @@ def _cuts(v, clip: dict) -> list | None:
     return out or None
 
 
+def _music_in(v, rel, clip: dict) -> float:
+    """Where the clip's music starts (s): at least half a second before the track ends; 0 without a music file."""
+    n = _num(v, "music_in", 0, 86400)
+    f = pipeline.pdir(clip.get("project_id") or "") / rel if rel and re.fullmatch(r"music/[\w.-]+", str(rel)) else None
+    if n <= 0 or not (f and f.is_file()):
+        return 0.0
+    try:
+        length = media.audio_length(f)
+    except RuntimeError:  # unreadable file: start at 0, the render reports the file itself
+        length = 0.0
+    return round(min(n, max(0.0, length - 0.5)), 3)
+
+
+def _music_meta(v) -> dict | None:
+    """A library track's link and sections, copied onto the clip when it was picked: {asset_id, bpm, sections}."""
+    if not isinstance(v, dict):
+        return None
+    secs = [s for s in v.get("sections") or [] if isinstance(s, dict)][:32] if isinstance(v.get("sections"), list) else []
+    return {"asset_id": str(v.get("asset_id") or "")[:40], "bpm": _num(v.get("bpm") or 0, "bpm", 0, 300),
+            "sections": [{"name": str(s.get("name") or "")[:30], "t": _num(s.get("t") or 0, "t", 0, 86400),
+                          "d": _num(s.get("d") or 0, "d", 0, 86400)} for s in secs]}
+
+
 def clean_edit(edit: dict, clip: dict) -> dict:
     """Validate edit values at the API boundary (from the UI, the AI assistant, or anything else posting here).
     `clip` (start/end) bounds the list-valued keys; track_manual comes back as is for patch_clip to file under track."""
@@ -962,6 +985,14 @@ def clean_edit(edit: dict, clip: dict) -> dict:
             out[k] = v
         elif k == "switch_region":
             out[k] = str(v or "")[:24]
+        elif k == "music_in":  # against the music this same PATCH picks, else the clip's current one
+            out[k] = _music_in(v, edit["music"] if "music" in edit else (clip.get("edit") or {}).get("music"), clip)
+        elif k == "music_meta":
+            out[k] = _music_meta(v)
+        elif k in ("intro", "outro"):  # "auto" (category, else default), "none", or a bumper of that kind
+            if v not in ("auto", "none") and not (isinstance(v, str) and (store.get("bumper", v) or {}).get("kind") == k):
+                raise HTTPException(400, f"{k} must be auto, none or one of your {k}s.")
+            out[k] = v
         elif k in EDIT_RANGES:
             out[k] = _num(v, k, *EDIT_RANGES[k])  # clamped; NaN/inf are a 400 (min/max would pass NaN through)
         elif k in EDIT_ENUMS:
@@ -976,6 +1007,9 @@ def clean_edit(edit: dict, clip: dict) -> dict:
             out[k] = str(v or "")
         else:  # free text: title_text, sticker_text
             out[k] = str(v or "")[:120]
+    if "music" in out and out["music"] != (clip.get("edit") or {}).get("music"):  # other music (upload, preset, Remove):
+        out.setdefault("music_in", 0.0)   # the old track's start and library link don't apply to it; the library pick
+        out.setdefault("music_meta", None)  # sends its own in the same PATCH
     return out
 
 
@@ -2529,6 +2563,11 @@ from . import routes_presets  # noqa: E402  /api/presets*, /api/ui-layout (stati
 app.include_router(routes_presets.router)
 from . import routes_media  # noqa: E402  /api/media/* (online media search, kits; static import: packaged)
 app.include_router(routes_media.router)
+from . import routes_music  # noqa: E402  /api/music/* (Music tab: songs, AI help, export, clip music; static import: packaged)
+app.include_router(routes_music.router)
+app.include_router(routes_music.clips)  # /api/clips/{cid}/music/library|fit
+from . import routes_bumpers  # noqa: E402  /api/bumpers* (intros and outros joined at render; static import: packaged)
+app.include_router(routes_bumpers.router)
 app.mount("/files", _ProjectFiles(), name="files")
 app.mount("/assets", StaticFiles(directory=assets.ASSETS), name="assets")  # read-only files; no listing
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="ui")

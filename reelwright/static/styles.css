@@ -660,3 +660,80 @@ input.tl-hs { width: calc(160px * var(--ui-timeline)); }
 .sch-mchip b { font: 600 10px var(--mono); color: var(--text); }
 .sch-acc { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .sch-more { background: none; border: 0; color: var(--info); font-size: 11px; text-align: left; cursor: pointer; padding: 0 5px; }
+
+/* Music tab (musicui.js) */
+.mu .btn.on { border-color: var(--accent); color: var(--accent); }
+.mu-h2 { font-size: 15px; margin: 22px 0 10px; }
+.mu-top { gap: 8px; margin-bottom: 14px; }
+.mu-top select { width: auto; }
+.mu-name { font-weight: 600; min-width: 180px; flex: 0 1 260px; }
+.mu-num { width: 64px; }
+.mu-hint { font-size: 12px; }
+.mu-arr-card { margin-bottom: 14px; }
+.mu-arr { position: relative; overflow-x: auto; margin: 10px 0; }
+.mu-arr-grid { display: grid; row-gap: 3px; }
+.mu-ruler { position: relative; height: 22px; }
+.mu-ruler i { position: absolute; top: 0; font: 10px var(--mono); font-style: normal; color: var(--dim); }
+.mu-sec { position: absolute; top: 9px; height: 13px; font-size: 10px; line-height: 13px; padding: 0 4px; border-radius: 3px; background: #ffc24722; color: var(--accent-2); overflow: hidden; white-space: nowrap; }
+.mu-lane-name { text-align: left; background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; }
+.mu-lane-name.sel { color: var(--text); font-weight: 600; }
+.mu-ln { display: flex; min-width: 0; }
+.mu-ln .mu-lane-name { flex: 1; min-width: 0; }
+.mu-autotog { background: none; border: 0; color: var(--dim); cursor: pointer; padding: 0 5px; font-size: 13px; }
+.mu-autotog.on, .mu-autotog:hover { color: var(--accent); }
+.mu-autop { align-self: start; font-size: 11px; width: calc(100% - 6px); }
+.mu-alane { position: relative; height: 60px; cursor: crosshair; border-radius: 4px; background: var(--panel-2); }
+.mu-alane:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mu-alane svg { position: absolute; inset: 0; pointer-events: none; }
+.mu-alane polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.mu-apt { position: absolute; width: 12px; height: 12px; padding: 0; border-radius: 50%; border: 2px solid var(--accent); background: var(--panel); cursor: pointer; }
+.mu-apt:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.mu-lane { position: relative; height: 24px; cursor: copy; border-radius: 4px; background: var(--panel-2); }
+.mu-block { position: absolute; top: 2px; height: 20px; border: 0; border-radius: 4px; background: #ff6a3d55; color: var(--text); font: 600 10px var(--mono); text-align: left; padding: 0 4px; cursor: pointer; overflow: hidden; }
+.mu-block.sel { background: var(--accent); color: #1b0b04; }
+.mu-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent-2); pointer-events: none; }
+.mu-secs { font-size: 12px; }
+.mu-secrow { display: inline-flex; align-items: center; gap: 4px; background: var(--panel-2); border-radius: 6px; padding: 2px 4px; }
+.mu-secrow input:not(.mu-num) { width: 90px; }
+.mu-secrow .mu-num { width: 52px; }
+.mu-main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .mu-main { grid-template-columns: 1fr; } }
+.mu-side { display: flex; flex-direction: column; gap: 14px; }
+.mu-edhead { margin-bottom: 10px; }
+.mu-gridwrap { overflow: auto; max-height: 470px; }
+.mu-grid { display: grid; gap: 1px; width: max-content; outline: none; }
+.mu-grid:focus-visible { box-shadow: 0 0 0 2px var(--accent); border-radius: 4px; }
+.mu-rl { position: sticky; left: 0; z-index: 1; background: var(--panel); font: 10px var(--mono); color: var(--dim); padding-right: 6px; text-align: right; line-height: 16px; }
+.mu-rl.in { color: var(--muted); }
+button.mu-rl { border: 0; border-radius: 0; cursor: pointer; white-space: nowrap; overflow: hidden; }
+button.mu-rl:hover, button.mu-rl:focus-visible { color: var(--text); }
+.mu-smp { margin-top: 6px; font-size: 12px; }
+.mu-missing { color: var(--err); }
+.mu-cell { height: 16px; background: var(--panel-2); border-radius: 2px; cursor: pointer; }
+.mu-cell.beat { background: #20222e; }
+.mu-cell.bar { box-shadow: inset 1px 0 0 #ffffff30; }
+.mu-cell.on { background: var(--accent); }
+.mu-cell.tail { background: #ff6a3d88; }
+.mu-cell.play { filter: brightness(1.6); }
+.mu-grid:focus .mu-cell.cur { outline: 2px solid var(--accent-2); outline-offset: -1px; }
+.mu-strip { border-top: 1px solid var(--line); padding: 9px 0; cursor: pointer; }
+.mu-strip.sel { box-shadow: inset 2px 0 0 var(--accent); padding-left: 8px; }
+.mu-strip select { width: auto; flex: none; }
+.mu-tname { min-width: 0; }
+.mu-knobs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+.mu-knobs input { width: 100%; }
+#mu-ai textarea { width: 100%; margin: 6px 0; resize: vertical; }
+.mu-prop { margin-top: 10px; padding: 10px; border-radius: 8px; background: var(--panel-2); }
+.mu-prop p { margin: 0 0 8px; }
+
+/* Editor: the clip's music snippet (which part plays) and the music library picker */
+.ed-snip { position: relative; height: 46px; border-radius: 6px; background: var(--panel-2) center / 100% 100% no-repeat; overflow: hidden; }
+.ed-snip-sec { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--accent-2); padding-left: 3px; font-size: 10px; color: var(--accent-2); pointer-events: none; white-space: nowrap; }
+.ed-snip-win { position: absolute; top: 0; bottom: 0; min-width: 6px; border: 2px solid var(--accent); border-radius: 5px; background: #ff6a3d26; cursor: grab; touch-action: none; }
+.ed-snip-win:focus-visible { outline: 2px solid #fff; }
+.mlib { max-height: 60vh; overflow: auto; }
+.mlib-row { width: 100%; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.mlib-row:hover { border-color: var(--accent); }
+.mlib-wave { width: 120px; height: 28px; object-fit: fill; border-radius: 4px; background: var(--panel-2); }
+.bp-types select, #ed-bumpers select { width: auto; }
+.bp-video { display: block; max-height: 60vh; max-width: 100%; margin: 0 auto; background: #000; border-radius: 8px; }
