@@ -1,6 +1,7 @@
 """HTTP API + static UI. Bound to localhost only (it holds your API keys and social tokens)."""
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import math
@@ -924,27 +925,48 @@ def _cuts(v, clip: dict) -> list | None:
     return out or None
 
 
+def _music_file(rel, clip: dict):
+    return pipeline.pdir(clip.get("project_id") or "") / rel if rel and re.fullmatch(r"music/[\w.-]+", str(rel)) else None
+
+
+@functools.lru_cache(maxsize=64)
+def _music_length(f: Path, mtime_ns: int, size: int) -> float:  # keyed by the file's version: a replaced file is probed again
+    try:
+        return media.audio_length(f)
+    except RuntimeError:  # unreadable file: start at 0, the render reports the file itself
+        return 0.0
+
+
+def music_length(f: Path) -> float:
+    st = f.stat()
+    return _music_length(f, st.st_mtime_ns, st.st_size)
+
+
 def _music_in(v, rel, clip: dict) -> float:
     """Where the clip's music starts (s): at least half a second before the track ends; 0 without a music file."""
     n = _num(v, "music_in", 0, 86400)
-    f = pipeline.pdir(clip.get("project_id") or "") / rel if rel and re.fullmatch(r"music/[\w.-]+", str(rel)) else None
+    f = _music_file(rel, clip)
     if n <= 0 or not (f and f.is_file()):
         return 0.0
-    try:
-        length = media.audio_length(f)
-    except RuntimeError:  # unreadable file: start at 0, the render reports the file itself
-        length = 0.0
-    return round(min(n, max(0.0, length - 0.5)), 3)
+    return round(min(n, max(0.0, music_length(f) - 0.5)), 3)
 
 
 def _music_meta(v) -> dict | None:
-    """A library track's link and sections, copied onto the clip when it was picked: {asset_id, bpm, sections}."""
+    """A library track's link, sections and credits, copied onto the clip when it was picked: {asset_id, bpm, sections,
+    credits: [{id, name, derived_from, source}] (assets.credits_of: what it was made from, for when one is deleted)}."""
     if not isinstance(v, dict):
         return None
     secs = [s for s in v.get("sections") or [] if isinstance(s, dict)][:32] if isinstance(v.get("sections"), list) else []
-    return {"asset_id": str(v.get("asset_id") or "")[:40], "bpm": _num(v.get("bpm") or 0, "bpm", 0, 300),
-            "sections": [{"name": str(s.get("name") or "")[:30], "t": _num(s.get("t") or 0, "t", 0, 86400),
-                          "d": _num(s.get("d") or 0, "d", 0, 86400)} for s in secs]}
+    creds = [c for c in v.get("credits") or [] if isinstance(c, dict)][:40] if isinstance(v.get("credits"), list) else []  # a full song: export + 16 stems + 16 copies
+    out = {"asset_id": str(v.get("asset_id") or "")[:40], "bpm": _num(v.get("bpm") or 0, "bpm", 0, 300),
+           "sections": [{"name": str(s.get("name") or "")[:30], "t": _num(s.get("t") or 0, "t", 0, 86400),
+                         "d": _num(s.get("d") or 0, "d", 0, 86400)} for s in secs]}
+    return out if not creds else {**out,
+            "credits": [{"id": str(c.get("id") or "")[:40], "name": str(c.get("name") or "")[:80],
+                         "derived_from": [str(x)[:40] for x in (c.get("derived_from") if isinstance(c.get("derived_from"), list) else [])][:20],
+                         "source": {k: str(s[k])[:300] for k in assets.CREDIT_KEYS
+                                    if isinstance(s := c.get("source"), dict) and isinstance(s.get(k), str)}}
+                        for c in creds]}
 
 
 def clean_edit(edit: dict, clip: dict) -> dict:
@@ -1036,6 +1058,11 @@ def _editable(cid: str) -> dict:
 def patch_clip(cid: str, body: dict):
     clip = _editable(cid) if body.keys() - META_KEYS else _404(store.get("clip", cid))
     dur = store.get("project", clip["project_id"])["meta"]["duration"]
+    ed_in = body.get("edit") if isinstance(body.get("edit"), dict) else {}
+    if ed_in.get("music_in"):  # probe the track's length now: clean_edit runs under the store lock (cached by then)
+        f = _music_file(ed_in["music"] if "music" in ed_in else (clip.get("edit") or {}).get("music"), clip)
+        if f and f.is_file():
+            music_length(f)
 
     def apply(c):
         changed = False

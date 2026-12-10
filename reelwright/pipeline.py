@@ -906,7 +906,7 @@ def _render_clip(clip: dict, prog) -> str:
     overlays = e["overlays"] or []
     intro = bumpers.resolve(clip, proj)["intro"]
     if intro and intro["mode"] == "overlay":  # shown over the clip's first seconds instead of before it
-        overlays = overlays + bumpers.overlays(intro, clip["end"] - clip["start"])
+        overlays = overlays + bumpers.overlays(intro, clip["end"] - clip["start"], clip["start"], keeps, float(e["speed"]))
     texts = [o for o in overlays if o["kind"] in ("text", "emoji")]
     placed = []  # media overlays resolved to library files (a deleted asset just drops out of the render)
     for o in overlays:
@@ -944,10 +944,11 @@ def _join_bumpers(clip: dict, rel: str) -> tuple[float, list | None, dict]:
     A bumper that fails (a library file ffmpeg can't read) is left out: one broken outro must not fail every export."""
     from . import bumpers
     bs = bumpers.resolve(clip, store.get("project", clip["project_id"]))
-    info: dict = {"assets": [], "skipped": []}
+    info: dict = {"assets": [], "skipped": [], "body_assets": []}  # body_assets: in the clip itself (a montage keeps them)
     intro = bs["intro"] if bs["intro"] and bs["intro"]["mode"] == "segment" else None
     if bs["intro"] and not intro:  # an overlay intro is in the render already (_render_clip)
-        info["assets"] += bumpers.asset_ids(bs["intro"])
+        info["body_assets"] = bumpers.asset_ids(bs["intro"])
+        info["assets"] += info["body_assets"]
     if not intro and not bs["outro"]:
         return 0.0, None, info
     f = pdir(clip["project_id"]) / rel
@@ -987,6 +988,7 @@ def _join_bumpers(clip: dict, rel: str) -> tuple[float, list | None, dict]:
     for b in done.values():
         info["assets"] += bumpers.asset_ids(b)
     info["assets"] = list(dict.fromkeys(info["assets"]))
+    info["has_audio"] = m["has_audio"]  # the clip's own: the join gives a silent clip a silent track
     a = float(done["intro"]["d"]) if "intro" in done else 0.0
     return a, [a, round(a + m["duration"], 3)], info
 
@@ -1019,7 +1021,8 @@ def _export(job):
                 rel_p = _render_clip(part, lambda f, i=i: prog((i + f) / (len(clip["parts"]) + 1)))
                 _, body_p, info_p = _join_bumpers(part, rel_p)  # the part's own file is what it posts alone: with its bumpers
                 store.update("clip", part_id, {"export": {"status": "done", "rev": part["rev"], "file": rel_p, "at": now_iso(), "progress": 1,
-                                                          "body": body_p, "bumper_assets": info_p["assets"]}})
+                                                          "body": body_p, "bumper_assets": info_p["assets"],
+                                                          "body_assets": info_p["body_assets"]}})
                 part = store.get("clip", part_id)
             files.append(pdir(part["project_id"]) / part["export"]["file"])
             spans.append(part["export"].get("body"))  # the montage takes each part without its intro/outro
@@ -1044,7 +1047,7 @@ def _export(job):
     try:  # the pre-publish check on the finished file (black/frozen frames, loudness, clipping, limits, safe zones)
         from . import qa
         issues = qa.lint({**clip, "export": {**(clip.get("export") or {}), "bumper_assets": binfo["assets"]}},
-                         pdir(clip["project_id"]) / rel, body=body)
+                         pdir(clip["project_id"]) / rel, body=body, has_audio=binfo.get("has_audio"))
     except Exception:
         log.error("qa", f"clip {clip['id']}")
     if binfo["skipped"]:
@@ -1054,7 +1057,7 @@ def _export(job):
                                    for n in binfo["skipped"]]
     store.update("clip", clip["id"], {"export": {"status": "done", "rev": rev, "file": rel, "at": now_iso(), "progress": 1,
                                                  "parts": parts_signature(clip) if clip.get("parts") else None, "body": body,
-                                                 "bumper_assets": binfo["assets"],
+                                                 "bumper_assets": binfo["assets"], "body_assets": binfo["body_assets"],
                                                  "cover": cover if cover_t is not None else None, "cover_t": cover_t, "qa": issues}})
     if store.get("clip", clip["id"])["rev"] != rev:  # edited while rendering: render the newer version too
         request_export(clip["id"])

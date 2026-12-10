@@ -1802,18 +1802,20 @@ function Editor(pid) {
   const seg = (k, cur, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${String(cur) === String(v) ? "on" : ""}" data-act="set" data-k="${k}" data-v="${v}">${l}</button>`).join("")}</div>`;
 
   // ----- the clip's music: pick from the library, choose which part plays (music_in), fit its drop to the clip -----
-  const musicInfo = {}; // file -> { len, wave }: its library asset's when it has one, else read from the file
-  async function musicLen(c) {
-    const e = c.edit, key = e.music;
-    if (!musicInfo[key]) {
+  // file + library id -> promise of { len, wave }: its library asset's when it has one, else read from the file. The
+  // promise is kept, not its value: a reading forgotten (a new file under that name) never lands on the new one's key.
+  const musicInfo = {};
+  const forgetMusic = (c) => delete musicInfo[`${c.edit.music}|${c.edit.music_meta?.asset_id || ""}`];
+  function musicLen(c) {
+    const e = c.edit, key = `${e.music}|${e.music_meta?.asset_id || ""}`;
+    return (musicInfo[key] ||= (async () => {
       const a = e.music_meta?.asset_id ? (await api("/api/assets").catch(() => [])).find((x) => x.id === e.music_meta.asset_id) : null;
       const len = a?.duration || await new Promise((res) => {
-        const au = new Audio(`/files/${E.pid}/${e.music}`);
+        const au = new Audio(`/files/${E.pid}/${e.music}?v=${Date.now()}`); // not the browser's copy of an older file
         au.preload = "metadata"; au.onloadedmetadata = () => res(au.duration); au.onerror = () => res(0);
       });
-      musicInfo[key] = { len: +len || 0, wave: a?.waveform ? `/assets/${encodeURI(a.waveform)}` : "" };
-    }
-    return musicInfo[key];
+      return { len: +len || 0, wave: a?.waveform ? `/assets/${encodeURI(a.waveform)}` : "" };
+    })());
   }
   // ponytail: cuts and speed only; silence removal (server-side keeps) shortens the output more, so this errs long
   const clipOutLen = (c) => (c.end - c.start - (c.edit.cuts || []).reduce((n, [a, b]) => n + Math.max(0, Math.min(b, c.end) - Math.max(a, c.start)), 0)) / (+c.edit.speed || 1);
@@ -1840,13 +1842,15 @@ function Editor(pid) {
     show();
     win.onkeydown = (ev) => {
       const d = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
-      if (d) { ev.preventDefault(); set(at + d * (ev.shiftKey ? 5 : 0.5)); }
+      if (d) { ev.preventDefault(); ev.stopPropagation(); set(at + d * (ev.shiftKey ? 5 : 0.5)); } // the slider's, not the video's (seek)
     };
     win.onpointerdown = (ev) => {
       const w = $("#ed-snip").getBoundingClientRect().width, x0 = ev.clientX, t0 = at;
       win.setPointerCapture(ev.pointerId);
       win.onpointermove = (m) => set(t0 + ((m.clientX - x0) / w) * len);
-      win.onpointerup = () => { win.onpointermove = win.onpointerup = null; };
+      win.onpointerup = win.onpointercancel = win.onlostpointercapture = () => { // released, or taken away (a scroll, a dialog…)
+        win.onpointermove = win.onpointerup = win.onpointercancel = win.onlostpointercapture = null;
+      };
     };
   }
   // Intro / Outro for this clip (made in the Music tab): Automatic = its category's, else the default; joined at render.
@@ -1981,7 +1985,7 @@ function Editor(pid) {
       if (t.id === "ctitle") patchClip(c.id, { title: t.value });
       if (t.id === "musicf" && t.files[0]) {
         const fd = new FormData(); fd.append("file", t.files[0]);
-        try { replaceClip(await api(`/api/clips/${c.id}/music`, { body: fd })); toast("Music added.", "ok"); renderTab(); } catch (err) { fail(err); }
+        try { const nc = await api(`/api/clips/${c.id}/music`, { body: fd }); forgetMusic(nc); replaceClip(nc); toast("Music added.", "ok"); renderTab(); } catch (err) { fail(err); }
       }
       if (t.dataset.time) {
         const v = parseTime(t.value);

@@ -424,3 +424,132 @@ def test_retention_reads_the_clip_not_its_cards(monkeypatch):
     u = store.put("upload", {"clip_id": c["id"], "video_id": "v"})
     pipeline._retention(u, {})
     assert seen.get("body") == [1.0, 5.0]
+
+
+# ---------- deferred items (plan 2026-12-09-music-maker-deferred-items) ----------
+
+def test_rename_a_bumper_whose_picture_was_deleted(api):
+    pic = _asset("image", "logo_gone")
+    b = api.post("/api/bumpers", json={"name": "A", "kind": "outro", "visual": {"asset_id": pic["id"]}}).json()
+    store.delete("asset", pic["id"])
+    r = api.patch(f"/api/bumpers/{b['id']}", json={"name": "B", "d": 3})
+    assert r.status_code == 200 and r.json()["name"] == "B" and r.json()["visual"] == {"asset_id": pic["id"]}
+    assert api.patch(f"/api/bumpers/{b['id']}", json={"visual": {"asset_id": pic["id"]}}).status_code == 400  # picked again: checked
+
+
+def test_preview_is_written_beside_and_moved_in_whole(api, monkeypatch):
+    import re
+
+    from reelwright import config, media
+    o = api.post("/api/bumpers", json={"name": "End", "kind": "outro", "visual": CARD, "d": 1}).json()
+    outs, real = [], media.bumper_clip
+    monkeypatch.setattr(media, "bumper_clip", lambda *a, **kw: (outs.append(a[4]), real(*a, **kw)))
+    assert api.get(f"/api/bumpers/{o['id']}/preview").status_code == 200
+    assert not re.fullmatch(rf"{o['id']}-\w+\.mp4", outs[0].name)  # never the file another request may be serving
+    assert [f.name for f in (config.DATA / "cache" / "bumpers").iterdir() if o["id"] in f.name] == \
+        [f.name for f in (config.DATA / "cache" / "bumpers").glob(f"{o['id']}-*.mp4")]  # nothing left beside it
+
+
+def test_a_silent_clip_with_an_outro_is_not_flagged_for_its_sound(monkeypatch):
+    p = _project()
+    _rules(outro=_card("outro", d=1.0)["id"])
+    _fake_render(monkeypatch, audio=False)  # a clip with no sound at all: the join gives it a silent track
+    exp, _ = _export(_clip(p))
+    assert "no_hook" not in {x["code"] for x in exp["qa"] or []}
+
+
+def test_an_overlay_intro_lasts_its_length_in_the_output():
+    from reelwright import media
+    b = bumpers.clean({"name": "i", "kind": "intro", "mode": "overlay", "visual": CARD, "d": 1.0})
+    keeps = [(10.0, 10.4), (11.0, 14.0)]  # a cut 0.4-1.0 s into the clip, played at 2x
+    o = bumpers.overlays(b, 4.0, 10.0, keeps, 2.0)[0]
+    a, z = media.overlay_window(o["t"], o["d"], 10.0, keeps, 2.0)
+    assert abs((z - a) - 1.0) < 0.01
+    assert bumpers.overlays(b, 4.0)[0]["d"] == 1.0  # no cuts, normal speed: as before
+    assert bumpers.overlays(b, 0.6, 10.0, [(10.0, 10.6)], 1.0)[0]["d"] == 0.6  # never past the clip's end
+
+
+def test_concat_copies_parts_that_match_and_encodes_the_rest(tmp_path, monkeypatch):
+    from reelwright import media
+    b = bumpers.clean({"name": "o", "kind": "outro", "visual": CARD, "d": 1})
+    a1, a2, big = tmp_path / "a1.mp4", tmp_path / "a2.mp4", tmp_path / "big.mp4"
+    for f, size in ((a1, (540, 960)), (a2, (540, 960)), (big, (720, 1280))):
+        media.bumper_clip(b, None, None, None, f, size, 30, False, [])
+    encodes, real = [], media._encode
+    monkeypatch.setattr(media, "_encode", lambda *a, **kw: (encodes.append(1), real(*a, **kw)))
+    out = tmp_path / "joined.mp4"
+    media.concat([a1, a2], out, (540, 960), fps=30)
+    m = media.probe(out)
+    assert not encodes and abs(m["duration"] - 2.0) < 0.15 and m["has_audio"] and (m["width"], m["height"]) == (540, 960)
+    media.concat([a1, big], out, (540, 960), fps=30)
+    assert encodes and (media.probe(out)["width"], media.probe(out)["height"]) == (540, 960)
+    assert not [f for f in tmp_path.iterdir() if f.name.startswith(".")]  # no list or temp file left
+
+
+def test_a_montage_credits_its_parts_overlay_intro_not_their_outros(monkeypatch):
+    from reelwright import assets
+    p = _project()
+    assets.ASSETS.mkdir(parents=True, exist_ok=True)
+    snd = {}
+    for k, f in (("intro", 330), ("outro", 550)):
+        snd[k] = store.put("asset", {"kind": "sound", "name": k, "file": f"cc_{k}.m4a", "tags": [],
+                                     "source": {"licence": "cc-by", "attribution_text": f"{k.title()} tune by Someone (CC BY)"}})
+        _ff("-f", "lavfi", "-i", f"sine=f={f}:r=48000:d=2", "-c:a", "aac", str(assets.path(snd[k])))
+    _rules(intro=_card("intro", d=1.0, mode="overlay", sound_asset_id=snd["intro"]["id"])["id"],
+           outro=_card("outro", d=1.0, sound_asset_id=snd["outro"]["id"])["id"])
+    _fake_render(monkeypatch)
+    a, b = _clip(p), _clip(p)
+    mont = store.put("clip", {"project_id": p["id"], "start": 0.0, "end": 8.0, "title": "m", "parts": [a["id"], b["id"]],
+                              "edit": {"aspect": "9:16", "intro": "none", "outro": "none"}, "rev": 1})
+    _export(mont)  # each part's intro is drawn inside its body, which the montage keeps; its outro is cut off
+    credits = assets.attributions(store.get("clip", mont["id"]))
+    assert "Intro tune by Someone" in credits and "Outro tune" not in credits
+
+
+def test_concat_reencodes_when_the_copy_cannot_be_judged_or_fails(tmp_path, monkeypatch):
+    from reelwright import media
+    b = bumpers.clean({"name": "o", "kind": "outro", "visual": CARD, "d": 1})
+    a1, a2, out = tmp_path / "a1.mp4", tmp_path / "a2.mp4", tmp_path / "joined.mp4"
+    for f in (a1, a2):
+        media.bumper_clip(b, None, None, None, f, (540, 960), 30, False, [])
+    odd = [{"codec_type": "video", "width": 540, "height": 960, "r_frame_rate": "0/0"}, {"codec_type": "audio"}]
+    with monkeypatch.context() as m:
+        m.setattr(media, "_streams", lambda f: odd)  # a probe that reports no frame rate
+        media.concat([a1, a2], out, (540, 960), fps=30)
+    assert abs(media.probe(out)["duration"] - 2.0) < 0.15
+    out.unlink()
+    real = media._run
+
+    def run(args, *a, **kw):
+        if "concat" in args and "copy" in args:
+            raise RuntimeError("the copy failed")
+        return real(args, *a, **kw)
+    monkeypatch.setattr(media, "_run", run)
+    media.concat([a1, a2], out, (540, 960), fps=30)
+    assert abs(media.probe(out)["duration"] - 2.0) < 0.15
+    assert not [f for f in tmp_path.iterdir() if f.name.startswith(".")]
+
+
+def test_a_preview_another_request_just_made_is_served(api, monkeypatch):
+    import re
+    import shutil
+    from pathlib import Path
+
+    from reelwright import routes_bumpers
+    o = api.post("/api/bumpers", json={"name": "End", "kind": "outro", "visual": CARD, "d": 1}).json()
+    real = routes_bumpers.os.replace
+
+    def busy(src, dst):  # Windows: the other request's copy is in place and being streamed, so it can't be replaced
+        if not re.fullmatch(rf"{o['id']}-\w+\.mp4", Path(dst).name):
+            return real(src, dst)  # the render's own steps
+        shutil.copyfile(src, dst)
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    monkeypatch.setattr(routes_bumpers.os, "replace", busy)
+    r = api.get(f"/api/bumpers/{o['id']}/preview")
+    assert r.status_code == 200 and len(r.content) > 1000
+
+
+def test_card_text_keeps_braces_and_backslashes():
+    from reelwright import media
+    BS, WJ = "\\", "⁠"
+    assert media._ass_text(f"{{{BS}b1}} 50% off{BS}N now\nhere") == f"{BS}{{{BS}{WJ}b1{BS}}} 50% off{BS}{WJ}N now here"

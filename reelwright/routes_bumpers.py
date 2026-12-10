@@ -1,5 +1,7 @@
 """/api/bumpers*: intros and outros (bumpers.py) and the rules that pick them. Behind the same token / Host / Origin
 guards as every /api/* route (server.py)."""
+import os
+
 from fastapi import APIRouter, HTTPException
 
 from . import bumpers, store
@@ -66,7 +68,16 @@ def preview(bid: str):
         folder.mkdir(parents=True, exist_ok=True)
         for old in folder.glob(f"{bid}-*.mp4"):
             old.unlink(missing_ok=True)
-        media.bumper_clip(b, *bumpers.files(b), out, (540, 960), 30, True, assets.uploaded_font_files())
+        tmp = folder / f".{bid}-{key}-{store.new_id()}.mp4"  # a second click renders its own: neither glob nor reader sees it
+        try:
+            media.bumper_clip(b, *bumpers.files(b), tmp, (540, 960), 30, True, assets.uploaded_font_files())
+            try:
+                os.replace(tmp, out)
+            except PermissionError:  # Windows: another request's copy is in place and being served; it is the same
+                if not out.is_file():
+                    raise
+        finally:
+            tmp.unlink(missing_ok=True)
     return FileResponse(out, media_type="video/mp4")
 
 

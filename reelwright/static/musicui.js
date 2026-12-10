@@ -9,7 +9,8 @@ function MusicPage(sid) {
   const M = { song: null, srv: null, track: null, pattern: null, item: -1, len: 2, cur: { r: 0, s: 0 }, loop: false,
     hist: RWUndo.History(100, 1000), ai: null, asking: false, askText: "", scope: "song",
     lib: null, bufs: {}, bad: new Set(), // sample tracks: library sounds by id, their decoded audio, ones that failed
-    autoOpen: new Map() }; // track id -> the setting its open automation lane shows
+    autoOpen: new Map(), // track id -> the setting its open automation lane shows
+    lbar: 0 }; // the arrangement's keyboard cursor (bar) on a focused lane
   let ctx = null, eng = null, saveT = null, keys = new Set(), keyH = null, listening = false, dead = false;
   const url = () => `/api/music/songs/${encodeURIComponent(sid)}`;
   const trk = () => M.song.tracks.find((t) => t.id === M.track);
@@ -34,8 +35,11 @@ function MusicPage(sid) {
       const z = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase();
       if (!typing && (z === "z" || z === "y")) { e.preventDefault(); undoRedo(z === "y" || e.shiftKey); return; }
       if (typing || z) return;
-      if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+      if (e.code === "Space") { // play / stop, except on a button reached by keyboard: Space presses it
+        if (!e.target.closest("button, a, summary")?.matches(":focus-visible")) { e.preventDefault(); togglePlay(); }
+      }
       else if (e.target.closest(".mu-grid")) gridKey(e);
+      else if (e.target.classList.contains("mu-lane") && ["ArrowLeft", "ArrowRight", "Enter"].includes(e.key)) laneKey(e);
       else if (e.target.closest(".mu-apt, .mu-alane")) autoKey(e);
       else if ((e.key === "Delete" || e.key === "Backspace") && M.item >= 0) { e.preventDefault(); removeItem(); }
     };
@@ -81,8 +85,16 @@ function MusicPage(sid) {
       const b = e.target.closest("button");
       if (!b) return;
       if (b.dataset.bnew || b.dataset.bedit) return bumperModal(b.dataset.bnew || bps.find((x) => x.id === b.dataset.bedit)?.kind, bps.find((x) => x.id === b.dataset.bedit));
-      if (b.dataset.bprev) return modal(`<h2>Preview</h2><video src="/api/bumpers/${encodeURIComponent(b.dataset.bprev)}/preview" controls autoplay class="bp-video"></video>
-        <div class="foot"><button class="btn" data-close>Close</button></div>`);
+      if (b.dataset.bprev) {
+        const name = bps.find((x) => x.id === b.dataset.bprev)?.name || "";
+        return modal(`<h2>Preview</h2><p class="dim" role="status"><span class="spin"></span> Rendering the preview…</p>
+          <video src="/api/bumpers/${encodeURIComponent(b.dataset.bprev)}/preview" controls autoplay class="bp-video" hidden aria-label="Preview of ${esc(name)}"></video>
+          <div class="foot"><button class="btn" data-close>Close</button></div>`, (m) => {
+          const v = $("video", m), st = $("[role=status]", m);
+          v.onloadeddata = () => { st.hidden = true; v.hidden = false; };
+          v.onerror = () => { st.className = "mu-missing"; st.textContent = "Couldn't make the preview: check its picture, video or sound, then try again."; };
+        });
+      }
       b.disabled = true;
       try {
         if (b.dataset.bdel) {
@@ -174,8 +186,12 @@ function MusicPage(sid) {
     clearTimeout(saveT);
     saveT = setTimeout(flush, delay);
   }
-  async function flush() {
+  let saving = Promise.resolve();
+  function flush() { // one save at a time: each starts from the reply of the one before (M.srv, undo)
     clearTimeout(saveT);
+    return (saving = saving.then(save).catch(fail)); // never left rejected: the next save still runs
+  }
+  async function save() {
     if (!keys.size) return;
     const body = Object.fromEntries([...keys].map((k) => [k, structuredClone(M.song[k])]));
     keys = new Set();
@@ -191,15 +207,16 @@ function MusicPage(sid) {
       fixSel(); eng?.load(M.song); renderAll();
     }
   }
-  async function undoRedo(redo) {
-    await flush();
-    const body = redo ? M.hist.redo(sid) : M.hist.undo(sid);
-    if (!body) return toast(redo ? "Nothing to redo." : "Nothing to undo.");
-    try {
+  function undoRedo(redo) { // in the save chain, one request at a time; an edit made while it is on the wire is replaced by its reply
+    clearTimeout(saveT);
+    return (saving = saving.then(save).then(async () => {
+      const body = redo ? M.hist.redo(sid) : M.hist.undo(sid);
+      if (!body) return toast(redo ? "Nothing to redo." : "Nothing to undo.");
       M.song = await api(url(), { method: "PATCH", body });
       M.srv = structuredClone(M.song);
+      if (dead) return; // left the page while it waited
       fixSel(); eng?.load(M.song); renderAll();
-    } catch (err) { fail(err); }
+    }).catch(fail));
   }
 
   function fixSel() {
@@ -303,6 +320,7 @@ function MusicPage(sid) {
   async function sampleModal(t) {
     let lib;
     try { lib = await library(!t); } catch (err) { return fail(err); }
+    if (dead) return; // left the page while the library loaded
     const own = (a) => a.source?.provider === "reelwright-music", guess = (a) => a?.music?.bpm || guessBpm(a?.duration);
     const sounds = Object.values(lib).sort((x, y) => own(y) - own(x));
     if (!t && !sounds.length) return toast("Add a sound to the media library first (Library), then make a sample track from it.", "err");
@@ -323,6 +341,7 @@ function MusicPage(sid) {
         try {
           const a = lib[t ? t.asset_id : sel.value], v = Math.round(Number(bpm.value) * 10) / 10, src = v >= 40 && v <= 240 ? v : 0;
           const buf = await decode(a), slices = chop(buf, $("#smp-chop", m).value, src || M.song.bpm);
+          if (dead) return close();
           if (t) { // re-chop: notes on slices that no longer exist go (Ctrl+Z brings them back)
             if (t.src_bpm !== src) t.stretch = null;
             Object.assign(t, { slices, src_bpm: src });
@@ -339,14 +358,14 @@ function MusicPage(sid) {
     });
   }
   async function stretch(t, b) { // a pitch-keeping copy at the song's tempo, filed in the library with the original's licence
-    const bpm = M.song.bpm;
+    const bpm = M.song.bpm, src = t.src_bpm, aid = t.asset_id;
     b.disabled = true; b.innerHTML = `<span class="spin"></span> Stretching…`;
     try {
-      const a = await api("/api/music/stretch", { body: { asset_id: t.asset_id, from_bpm: t.src_bpm, to_bpm: bpm } });
+      const a = await api("/api/music/stretch", { body: { asset_id: aid, from_bpm: src, to_bpm: bpm } });
       M.lib[a.id] = a;
       await decode(a);
-      const cur = M.song.tracks.find((x) => x.id === t.id);
-      if (cur) { cur.stretch = { asset_id: a.id, bpm }; edit(["tracks"]); }
+      const cur = M.song.tracks.find((x) => x.id === t.id); // still the sound and tempos the copy was made from?
+      if (!dead && cur && cur.asset_id === aid && cur.src_bpm === src && M.song.bpm === bpm) { cur.stretch = { asset_id: a.id, bpm }; edit(["tracks"]); }
     } catch (err) { fail(err); }
     if (!dead) renderMix();
   }
@@ -354,7 +373,7 @@ function MusicPage(sid) {
     const a = M.lib?.[t.asset_id], k = esc(t.id), bpm = M.song.bpm;
     const state = !M.lib ? `<span class="dim">Loading sound…</span>` : !a ? `<span class="mu-missing" role="status">Missing sound — it was removed from the library</span>`
       : M.bad.has(a.id) ? `<span class="mu-missing" role="status">Can't read “${esc(a.name)}”</span>` : `<span class="dim grow">${esc(a.name)}</span>`;
-    const pitch = !a || !(t.src_bpm > 0) || t.src_bpm === bpm ? "" : t.stretch?.bpm === bpm ? `<span class="dim">Pitch kept</span>`
+    const pitch = !a || !(t.src_bpm > 0) || t.src_bpm === bpm ? "" : t.stretch?.bpm === bpm && M.lib[t.stretch.asset_id] ? `<span class="dim">Pitch kept</span>`
       : `<button class="btn xs" data-stretch="${k}" title="Make a copy at ${esc(bpm)} BPM that keeps the original pitch">Keep pitch at ${esc(bpm)} BPM</button>`;
     return `<div class="row wrap gap-s mu-smp">${state}
       <label class="dim">Source BPM <input type="number" class="mu-num" min="0" max="240" step="0.1" value="${esc(t.src_bpm)}" data-t="${k}" data-k="src_bpm" aria-label="Tempo of ${esc(t.name)}'s sound (0 if it isn't a loop)"></label>
@@ -366,7 +385,7 @@ function MusicPage(sid) {
     view.innerHTML = `<div class="page mu">
       <div class="row wrap mu-top" id="mu-top"></div>
       <div class="card mu-arr-card"><div class="row wrap"><b>Arrangement</b><span class="dim mu-hint">Click an empty bar to place the selected pattern · click a block to select it · Delete removes it</span></div>
-        <div class="mu-arr" id="mu-arr"></div><div class="row wrap gap-s mu-secs" id="mu-secs"></div></div>
+        <div class="mu-arr" id="mu-arr"></div><p class="sr-only" id="mu-say" aria-live="polite"></p><div class="row wrap gap-s mu-secs" id="mu-secs"></div></div>
       <div class="mu-main"><div class="card mu-ed" id="mu-ed"></div>
         <div class="mu-side"><div class="card" id="mu-mix"></div><div class="card" id="mu-ai"></div></div></div></div>`;
     renderAll();
@@ -401,7 +420,8 @@ function MusicPage(sid) {
       ${Array.from({ length: s.bars }, (_, i) => (i % 4 ? "" : `<i style="left:${i * BW}px">${i + 1}</i>`)).join("")}</div>`;
     const lanes = s.tracks.map((t) => `<div class="mu-ln"><button class="mu-lane-name${t.id === M.track ? " sel" : ""}" data-track="${esc(t.id)}">${esc(t.name)}</button>
       <button class="mu-autotog${M.autoOpen.has(t.id) ? " on" : ""}" data-autotog="${esc(t.id)}" aria-pressed="${M.autoOpen.has(t.id)}" aria-label="Automation for ${esc(t.name)}" title="Automation: change volume, tone or effects over time">∿</button></div>
-      <div class="mu-lane" data-lane="${esc(t.id)}" style="width:${w}px;${lines}" aria-label="${esc(t.name)} lane">${s.arrangement.map((a, i) => (a.track !== t.id ? "" :
+      <div class="mu-lane" data-lane="${esc(t.id)}" style="width:${w}px;${lines}" tabindex="0" role="group" aria-label="${esc(laneLabel(t))}">
+        <i class="mu-lcur" style="left:${Math.min(M.lbar, s.bars - 1) * BW}px;width:${BW}px"></i>${s.arrangement.map((a, i) => (a.track !== t.id ? "" :
         `<button class="mu-block${i === M.item ? " sel" : ""}" data-item="${i}" style="left:${a.bar * BW}px;width:${a.bars * BW - 2}px" title="${esc(a.pattern)} · bars ${a.bar + 1}–${a.bar + a.bars}">${esc(a.pattern)}</button>`)).join("")}</div>
       ${M.autoOpen.has(t.id) ? autoRow(t, w) : ""}`).join("");
     $("#mu-arr").innerHTML = `<div class="mu-arr-grid" style="grid-template-columns:${NAMEW}px ${w}px"><div></div>${ruler}${lanes}</div><div class="mu-playhead" hidden></div>`;
@@ -413,6 +433,22 @@ function MusicPage(sid) {
       <button class="btn xs" data-act="addsec">+ Section</button>`;
     const len = $("#mu-len-s");
     if (len) len.textContent = fmt(R.songSeconds(s), 0);
+  }
+
+  const laneLabel = (t) => `${t.name} lane, bar ${Math.min(M.lbar, M.song.bars - 1) + 1}: Enter places the selected pattern here, arrow keys move`;
+  function laneKey(e) { // the keyboard's way to place a block: a bar cursor on the focused lane
+    const lane = e.target, t = M.song.tracks.find((x) => x.id === lane.dataset.lane), d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (d) {
+      e.preventDefault();
+      M.lbar = Math.max(0, Math.min(M.song.bars - 1, Math.min(M.lbar, M.song.bars - 1) + d * (e.shiftKey ? 4 : 1)));
+      $(".mu-lcur", lane).style.left = `${M.lbar * BW}px`;
+      lane.setAttribute("aria-label", laneLabel(t));
+      $("#mu-say").textContent = `Bar ${M.lbar + 1}`; // a focused element's new label isn't re-read: say the move
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      addItem(t.id, Math.min(M.lbar, M.song.bars - 1));
+      $(`.mu-lane[data-lane="${CSS.escape(t.id)}"]`)?.focus();
+    }
   }
 
   // ----- automation: points [song step, value] per setting; a lane with points replaces that knob -----
@@ -595,7 +631,7 @@ function MusicPage(sid) {
   }
   async function exportSong() {
     const s = M.song, b = $("#mu-export");
-    if (!s.arrangement.length || !s.tracks.some((t) => Object.values(t.patterns).some((p) => p.notes.length)))
+    if (!s.arrangement.some((a) => s.tracks.find((t) => t.id === a.track)?.patterns[a.pattern]?.notes.length)) // notes it plays
       return toast("This song has no notes arranged yet — add some before exporting.", "err");
     if (R.songSeconds(s) > 240) return toast("Songs can be exported up to 4 minutes long — shorten the arrangement.", "err");
     b.disabled = true; b.innerHTML = `<span class="spin"></span> Rendering…`;

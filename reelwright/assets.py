@@ -33,6 +33,7 @@ CAPS = {"image": 30 << 20, "gif": 50 << 20, "video": 200 << 20, "sound": 50 << 2
 LICENCES = {"cc0": ("CC0", False, False), "cc-by": ("CC BY", True, False), "cc-by-nc": ("CC BY-NC", True, True),
             "sampling+": ("Sampling+", True, True), "giphy": ("GIPHY", True, False), "pixabay": ("Pixabay Content Licence", False, False),
             "pexels": ("Pexels Licence", False, False), "own": ("Own music", False, False)}  # own: Music tab exports
+CREDIT_KEYS = ("licence", "author", "attribution_text", "source_url", "provider")  # what a credit needs (music_meta.credits keeps these)
 DEFAULT_KEYS = {"volume": (0, 2), "x": (0, 1), "y": (0, 1), "w": (0.02, 1), "d": (0.1, 600)}
 
 # name: (lavfi source, extra audio filters, tags). Pure synthesis: sine sweeps, decays and shaped noise.
@@ -431,9 +432,17 @@ def import_kit(zpath: Path) -> dict:
 
 def used(item: dict) -> list[dict]:
     """The library assets a clip (or long form) uses: its overlays, its music from the library, its rendered
-    intro/outro, and what each was made from (a song's samples, a stretched copy's original): once each, in order."""
-    e = item.get("edit") or {}
-    todo = [o.get("asset_id") for o in (e.get("overlays") or [])] + [(e.get("music_meta") or {}).get("asset_id")]
+    intro/outro, a montage's parts' overlays and music, and what each was made from (a song's samples, a stretched
+    copy's original): once each, in order. One deleted from the library since is still listed from the clip's music
+    credits snapshot (music_meta.credits, taken when the music was picked)."""
+    clips = [item] + [c for c in (store.get("clip", str(p)) for p in item.get("parts") or []) if c]
+    todo, snap = [], {}
+    for c in clips:
+        e, mm = c.get("edit") or {}, (c.get("edit") or {}).get("music_meta") or {}
+        todo += [o.get("asset_id") for o in (e.get("overlays") or [])] + [mm.get("asset_id")]
+        if c is not item:  # a part's overlay intro is drawn in its body, which the montage keeps
+            todo += list((c.get("export") or {}).get("body_assets") or [])
+        snap.update({x["id"]: x for x in mm.get("credits") or [] if isinstance(x, dict) and isinstance(x.get("id"), str)})
     todo += list((item.get("export") or {}).get("bumper_assets") or [])
     out, seen = [], set()
     while todo:
@@ -445,7 +454,14 @@ def used(item: dict) -> list[dict]:
         if a:
             out.append(a)
             todo += a.get("derived_from") or []
-    return out
+    found = {a["id"] for a in out}
+    return out + [s for i, s in snap.items() if i not in found]
+
+
+def credits_of(item: dict) -> list[dict]:
+    """What used() finds now, kept small: {id, name, derived_from, source} each (music_meta.credits)."""
+    return [{"id": a["id"], "name": a.get("name") or "", "derived_from": a.get("derived_from") or [],
+             "source": a.get("source") or {}} for a in used(item)]
 
 
 def attributions(item: dict) -> str:
@@ -460,6 +476,10 @@ def licence_issues(item: dict) -> list[dict]:
     attribution (warn). Media with no recorded source (own uploads, built-ins) is the creator's and isn't listed."""
     from . import config
     src = [a for a in used(item) if (a.get("source") or {}).get("licence") in LICENCES.keys() - {"own"}]  # own music: the creator's
+    by_id = {a["id"]: a for a in src}
+    lic = lambda s: [(s or {}).get(k) for k in CREDIT_KEYS]  # noqa: E731  (a credits snapshot keeps only these)
+    src = [a for a in src if not any(by_id.get(p) and lic(by_id[p].get("source")) == lic(a["source"])
+                                     for p in a.get("derived_from") or [])]  # a stretched copy is its original
     if not src:
         return []
     count: dict[str, int] = {}

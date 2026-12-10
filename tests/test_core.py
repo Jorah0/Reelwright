@@ -48,7 +48,7 @@ def test_ass_highlights_each_word_and_offsets_time():
     ass = media.build_ass(SEGS[2]["words"], 10.0, 15.0, 1.0, (1080, 1920), title="Hi {there}")
     lines = [l for l in ass.splitlines() if l.startswith("Dialogue: 0")]
     assert len(lines) == 4 and lines[0].startswith("Dialogue: 0,0:00:00.00")
-    assert "Title,,0,0,0,,Hi (there)" in ass
+    assert "Title,,0,0,0,,Hi \\{there\\}" in ass  # escaped: libass shows the braces as typed
     assert "W2_0" in lines[0]
 
 

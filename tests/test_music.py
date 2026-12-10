@@ -39,8 +39,8 @@ def test_clean_song_clamps_and_drops():
     assert t["instrument"] == music.SYNTHS[0]
     assert t["patterns"]["a"]["notes"] == [{"s": 2, "p": 127, "l": 1, "v": 1.0}]
     assert s["arrangement"] == [{"track": "k", "pattern": "a", "bar": 0, "bars": 1}]
-    many = music.clean_song(_song(tracks=[{"id": "d", "kind": "drums", "patterns": {"p": {"steps": 16, "notes": [
-        {"s": i % 16, "p": 0, "l": 1, "v": 1} for i in range(6000)]}}}]))
+    many = music.clean_song(_song(tracks=[{"id": "k", "kind": "synth", "patterns": {"p": {"steps": 64, "notes": [
+        {"s": i % 64, "p": i // 64 % 128, "l": 1, "v": 1} for i in range(6000)]}}}]))  # all different notes
     assert len(many["tracks"][0]["patterns"]["p"]["notes"]) == music.MAX_NOTES == 1024
 
 
@@ -460,3 +460,157 @@ def test_clip_music_from_the_library_is_credited(api):
         assert "licence_nc" in {i["code"] for i in assets.licence_issues(c)}
     finally:
         config.save({"media_monetized": before})
+
+
+# ---------- deferred items (plan 2026-12-09-music-maker-deferred-items) ----------
+
+def _monetized():
+    from reelwright import config
+    before = config.load()["media_monetized"]
+    config.save({"media_monetized": True})
+    return lambda: config.save({"media_monetized": before})
+
+
+def _sample_song(api, stem_id, name="Sampled"):
+    s = api.post("/api/music/songs", json={"name": name}).json()
+    api.patch(f"/api/music/songs/{s['id']}", json=_song(tracks=[_song()["tracks"][0], _sample(asset_id=stem_id, stretch=None)]))
+    return s
+
+
+def test_duplicate_notes_are_dropped():
+    s = music.clean_song(_song(tracks=[{"id": "k", "kind": "synth", "patterns": {"a": {"steps": 16, "notes": [
+        {"s": 2, "p": 60, "l": 1, "v": 1}, {"s": 2, "p": 62, "l": 1, "v": 1}, {"s": 2, "p": 60, "l": 4, "v": 0.5}]}}}]))
+    assert s["tracks"][0]["patterns"]["a"]["notes"] == [{"s": 2, "p": 60, "l": 4, "v": 0.5}, {"s": 2, "p": 62, "l": 1, "v": 1.0}]
+
+
+def test_stretch_refuses_the_same_tempo(api):
+    a = _stem()
+    r = api.post("/api/music/stretch", json={"asset_id": a["id"], "from_bpm": 120, "to_bpm": 120})
+    assert r.status_code == 400 and "already" in r.json()["detail"]
+
+
+def test_stretch_twice_reuses_the_copy_as_it_is(api):
+    from reelwright import store
+    a = _stem()
+    one = api.post("/api/music/stretch", json={"asset_id": a["id"], "from_bpm": 100, "to_bpm": 110}).json()
+    store.update("asset", one["id"], {"music": {"bpm": 110, "note": "mine"}})
+    two = api.post("/api/music/stretch", json={"asset_id": a["id"], "from_bpm": 100, "to_bpm": 110})
+    assert two.status_code == 200 and two.json()["id"] == one["id"] and two.json()["music"]["note"] == "mine"
+
+
+def test_licences_count_a_stretched_copy_once(api):
+    from reelwright import assets
+    stem = _stem(licence="cc-by-nc", name="Twin")
+    copy = api.post("/api/music/stretch", json={"asset_id": stem["id"], "from_bpm": 100, "to_bpm": 120}).json()
+    item = {"edit": {"overlays": [{"asset_id": stem["id"]}, {"asset_id": copy["id"]}]}}
+    undo = _monetized()
+    try:
+        issues = assets.licence_issues(item)
+    finally:
+        undo()
+    assert issues[0]["msg"] == "Licences: CC BY-NC ×1"
+    assert len([i for i in issues if i["code"] == "licence_nc"]) == 1
+
+
+def test_nc_sample_warns_through_a_song_export(api):
+    from reelwright import assets
+    stem = _stem(licence="cc-by-nc", name="NC loop")
+    exp = _export(api, _sample_song(api, stem["id"])["id"], freq=771).json()
+    c = api.post(f"/api/clips/{_project_clip()['id']}/music/library", json={"asset_id": exp["id"]}).json()
+    undo = _monetized()
+    try:
+        nc = [i for i in assets.licence_issues(c) if i["code"] == "licence_nc"]
+    finally:
+        undo()
+    assert len(nc) == 1 and "NC loop" in nc[0]["msg"]
+
+
+def test_deleted_stem_keeps_its_credit(api):
+    from reelwright import assets, store
+    stem = _stem(name="Gone loop")
+    exp = _export(api, _sample_song(api, stem["id"])["id"], freq=772).json()
+    c = api.post(f"/api/clips/{_project_clip()['id']}/music/library", json={"asset_id": exp["id"]}).json()
+    assets.remove(stem["id"])  # the creator tidies the library: the clip's music still has the stem in it
+    c = store.get("clip", c["id"])
+    assert "Gone loop by Prod" in assets.attributions(c)
+    assert "CC BY ×1" in assets.licence_issues(c)[0]["msg"]
+
+
+def test_deleted_original_and_its_live_stretched_copy_count_once(api):
+    from reelwright import assets, store
+    stem = _stem(licence="cc-by-nc", name="Loop")
+    store.update("asset", stem["id"], {"source": {**stem["source"], "downloaded_at": 1765000000}})  # as provider imports keep
+    copy = api.post("/api/music/stretch", json={"asset_id": stem["id"], "from_bpm": 100, "to_bpm": 110}).json()
+    c = api.post(f"/api/clips/{_project_clip()['id']}/music/library", json={"asset_id": copy["id"]}).json()
+    assets.remove(stem["id"])  # the snapshot keeps the original, trimmed to its licence fields
+    undo = _monetized()
+    try:
+        issues = assets.licence_issues(store.get("clip", c["id"]))
+    finally:
+        undo()
+    assert issues[0]["msg"] == "Licences: CC BY-NC ×1"
+    assert len([i for i in issues if i["code"] == "licence_nc"]) == 1
+
+
+def test_stretch_by_a_tenth_of_a_bpm_is_made(api):
+    a = _stem()  # the page offers "Keep pitch" whenever the tempos differ; the BPM fields step by 0.1
+    r = api.post("/api/music/stretch", json={"asset_id": a["id"], "from_bpm": 120.1, "to_bpm": 120})
+    assert r.status_code == 200 and r.json()["music"]["bpm"] == 120
+
+
+def test_credits_snapshot_holds_a_full_song():
+    from reelwright import server
+    creds = [{"id": f"a{i}", "name": f"S{i}", "source": {"licence": "cc-by"}} for i in range(33)]  # export + 16 stems + 16 copies
+    assert len(server._music_meta({"asset_id": "x", "credits": creds})["credits"]) == 33
+
+
+def test_patch_song_keeps_exports_written_meanwhile(api, monkeypatch):
+    import threading
+
+    from reelwright import store
+    s = api.post("/api/music/songs", json={"name": "Race"}).json()
+    real, t = music.clean_song, []
+
+    def slow_clean(doc, base=None):  # an export finishes while the save is being checked
+        t.append(threading.Thread(target=lambda: store.update("song", s["id"], {"exports": ["exp1"]})))
+        t[0].start()
+        t[0].join(0.5)
+        return real(doc, base)
+    monkeypatch.setattr(music, "clean_song", slow_clean)
+    assert api.patch(f"/api/music/songs/{s['id']}", json={"bpm": 99}).status_code == 200
+    t[0].join()
+    got = store.get("song", s["id"])
+    assert got["exports"] == ["exp1"] and got["bpm"] == 99
+    monkeypatch.setattr(music, "clean_song", real)
+    assert api.patch("/api/music/songs/nope", json={"bpm": 99}).status_code == 404
+
+
+def test_music_length_is_probed_outside_the_store_lock(api, monkeypatch):
+    from reelwright import media, store
+    exp = _export(api, api.post("/api/music/songs", json={"template": "house"}).json()["id"], freq=773).json()
+    clip = _project_clip()
+    api.post(f"/api/clips/{clip['id']}/music/library", json={"asset_id": exp["id"]})
+    held = []
+    monkeypatch.setattr(media, "audio_length", lambda f: held.append(store._lock._is_owned()) or 2.0)
+    r = api.patch(f"/api/clips/{clip['id']}", json={"edit": {"music_in": 1.2}})
+    assert r.status_code == 200 and r.json()["edit"]["music_in"] == 1.2
+    assert held and not any(held)
+
+
+def test_export_needs_arranged_notes(api):
+    s = api.post("/api/music/songs", json={}).json()
+    api.patch(f"/api/music/songs/{s['id']}", json=_song(
+        tracks=[{"id": "d", "kind": "drums", "patterns": {"p1": {"steps": 16, "notes": []},
+                                                          "p2": {"steps": 16, "notes": [{"s": 0, "p": 0}]}}}],
+        arrangement=[{"track": "d", "pattern": "p1", "bar": 0, "bars": 1}]))  # notes only in a pattern never placed
+    r = _export(api, s["id"])
+    assert r.status_code == 400 and "no notes" in r.json()["detail"]
+
+
+def test_montage_credits_include_its_parts_media():
+    from reelwright import assets, store
+    stem = _stem(name="Part beat")
+    a = _project_clip()
+    store.update("clip", a["id"], fn=lambda c: c["edit"].update(overlays=[{"asset_id": stem["id"]}]))
+    mont = {"parts": [a["id"], "deleted-part"], "edit": {}}
+    assert "Part beat by Prod" in assets.attributions(mont)

@@ -302,3 +302,249 @@ def test_lane_click_places_the_block_on_the_bar_under_the_pointer(page, app):
         lane.click(position={"x": 5.5 * box["width"] / bars, "y": box["height"] / 2})
     assert app["call"](f"/api/music/songs/{_song_id(page)}")["arrangement"][0]["bar"] == 5
     assert page.errors == []
+
+
+# ---------- deferred items (plan 2026-12-09-music-maker-deferred-items) ----------
+
+# Holds the page's non-GET requests whose URL has `part` for `ms`, counting how many are in flight at once.
+DELAY = """([part, ms]) => { const f = (window.__realFetch ||= window.fetch); window.__inflight = 0; window.__maxInflight = 0;
+  window.fetch = async (...a) => { const hit = String(a[0]).includes(part) && ((a[1] || {}).method || "GET") !== "GET";
+    if (hit) { __inflight++; __maxInflight = Math.max(__maxInflight, __inflight); await new Promise((r) => setTimeout(r, ms)); }
+    try { return await f(...a); } finally { if (hit) __inflight--; } }; }"""
+UNDELAY = "() => { if (window.__realFetch) window.fetch = window.__realFetch; }"
+
+
+def _until(page, js, timeout=10.0):  # wait_for_function's string form is eval, which the page's CSP refuses
+    end = time.time() + timeout
+    while not page.evaluate(js):
+        assert time.time() < end, f"timed out waiting for {js}"
+        page.wait_for_timeout(50)
+
+
+def test_place_a_block_from_the_keyboard(page, app):
+    lane = page.locator(".mu-lane").first  # the synth song above: one block at bar 6
+    lane.focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    assert "bar 3" in lane.get_attribute("aria-label")
+    with page.expect_response(lambda r: "/api/music/songs/" in r.url and r.request.method == "PATCH"):
+        page.keyboard.press("Enter")
+    assert sorted(a["bar"] for a in app["call"](f"/api/music/songs/{_song_id(page)}")["arrangement"]) == [2, 5]
+    assert page.evaluate("document.activeElement.classList.contains('mu-lane')")  # still there for the next one
+
+
+def test_lane_name_is_read_as_typed_after_an_arrow(page):
+    name = page.locator(".mu-tname")
+    old, tid = name.input_value(), name.get_attribute("data-t")
+    name.fill("Bass & Keys")
+    page.keyboard.press("Tab")
+    lane = page.locator(f'.mu-lane[data-lane="{tid}"]')
+    try:
+        lane.focus()
+        page.keyboard.press("ArrowRight")
+        assert lane.get_attribute("aria-label").startswith("Bass & Keys lane, bar ")
+    finally:
+        page.locator(".mu-tname").fill(old)
+        page.keyboard.press("Tab")
+
+
+def test_lane_cursor_moves_are_announced(page):
+    lane = page.locator(".mu-lane").first
+    lane.focus()
+    page.keyboard.press("ArrowRight")
+    say = page.locator("#mu-say")
+    assert say.get_attribute("aria-live") == "polite"
+    bar = int(lane.get_attribute("aria-label").split("bar ")[1].split(":")[0])
+    assert say.inner_text() == f"Bar {bar}"  # a focused element's changed label isn't re-read by most screen readers
+
+
+def test_space_on_a_focused_button_presses_it(page):
+    page.locator("#mu-bars").click()
+    page.keyboard.press("Tab")  # Play
+    page.keyboard.press("Tab")  # Loop
+    assert page.evaluate("document.activeElement.id") == "mu-loop"
+    page.keyboard.press("Space")
+    assert page.locator("#mu-loop").get_attribute("aria-pressed") == "true"
+    assert page.locator("#mu-play").get_attribute("aria-label") == "Play"  # Space didn't start playback as well
+    page.keyboard.press("Space")
+    assert page.locator("#mu-loop").get_attribute("aria-pressed") == "false"
+
+
+def test_saves_go_one_at_a_time(page, app):
+    page.evaluate(DELAY, ["/api/music/songs/", 900])
+    try:
+        cells = page.locator(".mu-grid .mu-cell:not(.on):not(.tail)")
+        ra, sa, rb, sb = (cells.nth(i).get_attribute(k) for i in (0, 3) for k in ("data-r", "data-s"))
+        a, b = (page.locator(f".mu-grid .mu-cell[data-r='{r}'][data-s='{s}']") for r, s in ((ra, sa), (rb, sb)))
+        a.click()
+        _until(page, "window.__inflight === 1")
+        b.click()  # its save is due while the first is still on the wire
+        page.wait_for_timeout(1500)
+        _until(page, "window.__inflight === 0")
+        assert page.evaluate("window.__maxInflight") == 1
+    finally:
+        page.evaluate(UNDELAY)
+    page.reload()
+    page.wait_for_selector(".mu-grid .mu-cell")
+    for r, s in ((ra, sa), (rb, sb)):
+        assert "on" in page.locator(f".mu-grid .mu-cell[data-r='{r}'][data-s='{s}']").get_attribute("class").split()
+
+
+def test_undo_and_an_edit_save_one_at_a_time(page):
+    cells = page.locator(".mu-grid .mu-cell:not(.on):not(.tail)")
+    r, s = cells.first.get_attribute("data-r"), cells.first.get_attribute("data-s")
+    with page.expect_response(lambda x: "/api/music/songs/" in x.url and x.request.method == "PATCH"):
+        page.locator(f".mu-grid .mu-cell[data-r='{r}'][data-s='{s}']").click()
+        page.wait_for_timeout(700)  # past the save's debounce
+    page.evaluate(DELAY, ["/api/music/songs/", 900])
+    try:
+        page.locator("[data-act=undo]").click()
+        _until(page, "window.__inflight === 1")
+        page.locator(".mu-grid .mu-cell:not(.on):not(.tail)").nth(2).click()  # an edit while the undo is on the wire
+        page.wait_for_timeout(1500)
+        _until(page, "window.__inflight === 0")
+        assert page.evaluate("window.__maxInflight") == 1
+    finally:
+        page.evaluate(UNDELAY)
+
+
+def test_export_needs_notes_in_the_arranged_blocks(page, app):
+    s = app["call"]("/api/music/songs", {"name": "Unplaced"})
+    app["call"](f"/api/music/songs/{s['id']}", {"tracks": [{"id": "d", "kind": "drums", "patterns": {
+        "p1": {"steps": 16, "notes": []}, "p2": {"steps": 16, "notes": [{"s": 0, "p": 0}]}}}],
+        "arrangement": [{"track": "d", "pattern": "p1", "bar": 0, "bars": 1}]}, method="PATCH")
+    page.evaluate(f"location.hash = '#/music/{s['id']}'")
+    page.wait_for_selector(".mu-grid .mu-cell")
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.url.endswith("/export") else None)
+    page.locator("#mu-export").click()
+    page.locator("#toasts .toast", has_text="no notes arranged").wait_for()
+    assert sent == []  # refused on the page: nothing rendered or sent
+
+
+def _stem_song(app, **over):
+    s = app["call"]("/api/music/songs", {"name": "Stretchy"})
+    t = {"id": "t1", "name": "Loop", "kind": "sample", "asset_id": app["loop"], "src_bpm": 120, "slices": [0],
+         "patterns": {"p1": {"steps": 16, "notes": [{"s": 0, "p": 0, "l": 16}]}}, **over}
+    app["call"](f"/api/music/songs/{s['id']}", {"bpm": 120, "tracks": [t], "arrangement": [{"track": "t1", "pattern": "p1", "bar": 0, "bars": 1}]},
+                method="PATCH")
+    return s["id"]
+
+
+def test_tempo_change_offers_keep_pitch_and_a_late_reply_is_dropped(page, app):
+    sid = _stem_song(app)
+    page.evaluate(f"location.hash = '#/music/{sid}'")
+    smp = page.locator(".mu-smp")
+    smp.wait_for()
+    assert "Keep pitch" not in smp.inner_text()  # at its own tempo
+    page.locator("#mu-bpm").fill("100")
+    page.keyboard.press("Tab")  # committed (change), as typing it in does
+    keep = page.locator("[data-stretch]")
+    assert keep.inner_text() == "Keep pitch at 100 BPM"
+    page.evaluate(DELAY, ["/api/music/stretch", 2500])
+    try:
+        with page.expect_response(lambda r: r.url.endswith("/api/music/stretch"), timeout=30000):
+            keep.click()
+            _until(page, "window.__inflight === 1")
+            page.locator("input[data-k=src_bpm]").fill("110")  # the creator corrects the sound's tempo while the copy is made
+            page.keyboard.press("Tab")
+    finally:
+        page.evaluate(UNDELAY)
+    page.wait_for_timeout(1200)  # any save from the reply would be out by now
+    assert "Pitch kept" not in page.locator(".mu-smp").inner_text()
+    t = app["call"](f"/api/music/songs/{sid}")["tracks"][0]
+    assert t["src_bpm"] == 110 and t["stretch"] is None
+    assert page.errors == []
+
+
+def test_deleted_stretched_copy_offers_keep_pitch_again(page, app):
+    sid = _stem_song(app, stretch={"asset_id": "deleted0001", "bpm": 100})
+    app["call"](f"/api/music/songs/{sid}", {"bpm": 100}, method="PATCH")
+    page.evaluate(f"location.hash = '#/music/{sid}'")
+    page.locator("[data-stretch]", has_text="Keep pitch at 100 BPM").wait_for()
+    assert "Pitch kept" not in page.locator(".mu-smp").inner_text()
+
+
+def test_bumper_preview_shows_loading_then_the_video_or_an_error(page, app):
+    page.evaluate("location.hash = '#/music'")
+    btn = page.locator(".bp-card [data-bprev]").first
+    btn.wait_for()
+    page.route("**/preview", lambda r: r.fulfill(status=500, body="no"))
+    btn.click()
+    m = page.locator(".modal")
+    m.locator("[role=status]", has_text="Couldn't").wait_for()
+    assert m.locator("video").is_hidden()
+    m.locator("[data-close]").click()
+    page.unroute("**/preview")
+    btn.click()
+    st = m.locator("[role=status]")
+    assert "Rendering" in st.inner_text() or st.is_hidden()
+    v = m.locator("video")
+    v.wait_for(state="visible", timeout=60000)
+    assert v.get_attribute("aria-label").startswith("Preview of ") and st.is_hidden()
+    m.locator("[data-close]").click()
+    assert page.errors == []
+
+
+def _editor_audio(page, app):
+    page.evaluate(f"location.hash = '#/editor/{app['pid']}'")
+    page.locator(f".clip[data-id='{app['cid']}']").click()
+    page.locator(".tabs button[data-tab=edit]").click()
+
+
+def test_music_window_arrows_do_not_seek_the_video(page, app):
+    _editor_audio(page, app)
+    win = page.locator(".ed-snip-win")
+    win.wait_for()
+    page.evaluate("window.__keys = []; document.addEventListener('keydown', (e) => window.__keys.push(e.key))")
+    before = _clip(app)["edit"]["music_in"]
+    win.focus()
+    with page.expect_response(lambda r: f"/api/clips/{app['cid']}" in r.url and r.request.method == "PATCH"):
+        page.keyboard.press("ArrowLeft")
+    assert abs(_clip(app)["edit"]["music_in"] - (before - 0.5)) < 0.01
+    assert "ArrowLeft" not in page.evaluate("window.__keys")  # the editor's own keys (seek the video) never saw it
+
+
+def test_music_window_drag_ends_when_the_pointer_is_cancelled(page, app):
+    win = page.locator(".ed-snip-win")
+    before, box = _clip(app)["edit"]["music_in"], win.bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    win.dispatch_event("pointercancel", {"pointerId": 1})  # the OS took the pointer (a touch turned into a scroll…)
+    page.mouse.move(box["x"] + box["width"] / 2 + 60, box["y"] + box["height"] / 2)
+    page.wait_for_timeout(900)
+    page.mouse.up()
+    assert _clip(app)["edit"]["music_in"] == before
+
+
+def _wav(path, seconds):
+    import wave
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+        w.writeframes(b"\0\0" * 8000 * seconds)
+    return str(path)
+
+
+def test_music_length_follows_a_new_file_of_the_same_name(page, app, tmp_path):
+    for secs in (3, 6):
+        with page.expect_response(lambda r: r.url.endswith(f"/api/clips/{app['cid']}/music") and r.ok):
+            page.locator("#musicf").set_input_files(_wav(tmp_path / str(secs) / "beat.wav", secs))
+        page.locator("#ed-snip-at", has_text=f"of 0:0{secs}").wait_for()
+    assert page.errors == []
+
+
+LATE_AUDIO = """() => { const R = window.Audio; let n = 0;  // the next file's length arrives late, and says 3 s
+  window.Audio = function (src) { if (n++) return new R(src); const a = { duration: 3 };
+    setTimeout(() => a.onloadedmetadata && a.onloadedmetadata(), 2500); return a; }; }"""
+
+
+def test_a_late_length_of_the_old_file_is_dropped(page, app, tmp_path):
+    page.evaluate(LATE_AUDIO)
+    for secs in (3, 6):  # the 6 s file replaces the 3 s one before the 3 s one's length is known
+        with page.expect_response(lambda r: r.url.endswith(f"/api/clips/{app['cid']}/music") and r.ok):
+            page.locator("#musicf").set_input_files(_wav(tmp_path / str(secs) / "beat.wav", secs))
+    page.locator("#ed-snip-at", has_text="of 0:06").wait_for()
+    page.wait_for_timeout(3000)  # the old length has arrived
+    page.locator(".tabs button[data-tab=edit]").click()  # drawn again from what was kept
+    page.locator("#ed-snip-at", has_text="of 0:06").wait_for(timeout=5000)

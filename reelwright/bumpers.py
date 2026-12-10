@@ -51,7 +51,8 @@ def clean(body: dict, old: dict | None = None) -> dict:
         if not a or a.get("kind") != "sound":
             raise HTTPException(400, "The sound must be a sound from the media library.")
         snd = a["id"]
-    return {"name": str(b.get("name") or kind.title()).strip()[:60] or kind.title(), "kind": kind, "visual": _visual(b.get("visual")),
+    visual = _visual(b.get("visual")) if old is None or "visual" in (body or {}) else old["visual"]  # a deleted picture: the card (files())
+    return {"name": str(b.get("name") or kind.title()).strip()[:60] or kind.title(), "kind": kind, "visual": visual,
             "d": round(min(max(d, lo), hi), 2), "sound_asset_id": snd,
             "mode": "overlay" if kind == "intro" and b.get("mode") == "overlay" else "segment"}
 
@@ -117,10 +118,14 @@ def asset_ids(b: dict) -> list:
     return [x for x, f in (((b.get("visual") or {}).get("asset_id"), vis), (b.get("sound_asset_id"), snd)) if f]
 
 
-def overlays(b: dict, length: float) -> list:
+def overlays(b: dict, length: float, start: float = 0.0, keeps=None, speed: float = 1.0) -> list:
     """An intro shown over the clip's first seconds: clip overlays (picture/video centred, or the card's text, plus
-    its sound) for _render_clip, which resolves them like the creator's own."""
-    base = {"t": 0.0, "d": round(min(float(b["d"]), length), 3), "x": 0.5, "y": 0.5, "anim": "fade", "layer": 50,
+    its sound) for _render_clip, which resolves them like the creator's own. Overlays are in clip time; the intro's
+    length is in the output, so it's mapped back through the clip's speed and jump cuts (keeps, source seconds)."""
+    from .media import remap, unmap
+    out_kept = float(b["d"]) * speed  # kept source seconds the intro spans
+    d = unmap(remap(start, keeps) + out_kept, keeps) - start if keeps else out_kept
+    base = {"t": 0.0, "d": round(min(d, length), 3), "x": 0.5, "y": 0.5, "anim": "fade", "layer": 50,
             "volume": 1.0, "cutaway": False}
     out, vis = [], b.get("visual") or {}
     a = store.get("asset", str(vis.get("asset_id") or ""))

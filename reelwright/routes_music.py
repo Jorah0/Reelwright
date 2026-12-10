@@ -43,9 +43,16 @@ def get_song(sid: str):
 
 @router.patch("/songs/{sid}")
 def patch_song(sid: str, body: dict):
-    old = _song(sid)
     body = {k: v for k, v in (body or {}).items() if k not in ("id", "created", "exports")}  # server-owned
-    return store.put("song", {**music.clean_song(body, old), "updated": time.time()})
+
+    def apply(s):  # under the store lock: an export filing its id meanwhile isn't overwritten
+        new = {**music.clean_song(body, s), "updated": time.time()}
+        s.clear()
+        s.update(new)
+    song = store.update("song", sid, fn=apply)
+    if not song:
+        raise HTTPException(404, "That song no longer exists.")
+    return song
 
 
 @router.delete("/songs/{sid}")
@@ -85,6 +92,8 @@ def stretch(body: dict):
     if not (40 <= frm <= 240 and 40 <= to <= 240):  # NaN fails this too
         raise HTTPException(400, "Tempos are 40 to 240 BPM.")
     ratio = to / frm
+    if abs(ratio - 1) < 1e-6:  # the same tempo; a 0.1 BPM step is still a stretch (the page offers it)
+        raise HTTPException(400, "The sound is already at the song's tempo.")
     if not 0.5 <= ratio <= 2:
         raise HTTPException(400, "That's more than twice as fast or slow: pick a closer tempo, or let it change pitch.")
     tmp = assets.ASSETS / f".stretch-{store.new_id()}.wav"
@@ -97,6 +106,8 @@ def stretch(body: dict):
         raise HTTPException(400, f"Couldn't change that sound's tempo: {str(e)[:200]}")
     finally:
         tmp.unlink(missing_ok=True)
+    if out.get("duplicate"):  # made before (or the same file is already in the library): use it as it is
+        return {k: v for k, v in out.items() if k != "duplicate"}
     return store.update("asset", out["id"], {"source": a.get("source"), "derived_from": [a["id"]], "music": {"bpm": to}})
 
 
@@ -108,7 +119,8 @@ def export_song(sid: str, file: UploadFile = File(...)):
     """The page's rendered WAV of the song, filed in the media library as the creator's own music (with its BPM and
     sections in seconds, for "fit to clip"). It replaces the song's previous export; clips keep their own copies."""
     song = _song(sid)
-    if not any(p["notes"] for t in song["tracks"] for p in t["patterns"].values()) or not song["arrangement"]:
+    pats = {(t["id"], k): p for t in song["tracks"] for k, p in t["patterns"].items()}
+    if not any(pats[a["track"], a["pattern"]]["notes"] for a in song["arrangement"]):  # notes the song actually plays
         raise HTTPException(400, "This song has no notes arranged yet — add some before exporting.")
     if music.song_seconds(song) > MAX_EXPORT_S:
         raise HTTPException(400, "Songs can be exported up to 4 minutes long — shorten the arrangement.")
@@ -166,7 +178,8 @@ def clip_music_from_library(cid: str, body: dict):
     if not (folder.parent / rel).is_file():
         shutil.copyfile(assets.path(a), folder.parent / rel)
     m = a.get("music") or {}
-    meta = {"asset_id": a["id"], "bpm": m.get("bpm") or 0, "sections": m.get("sections") or []}
+    meta = {"asset_id": a["id"], "bpm": m.get("bpm") or 0, "sections": m.get("sections") or [],
+            "credits": assets.credits_of({"edit": {"music_meta": {"asset_id": a["id"]}}})}  # a stem deleted later stays credited
     return server.patch_clip(cid, {"edit": {"music": rel, "music_in": 0, "music_meta": meta}})
 
 

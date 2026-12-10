@@ -67,16 +67,16 @@ def _ids(items, n: int, prefix: str):
 
 def _pattern(p: dict, top: int) -> dict:
     steps = _num(p.get("steps"), 1, MAX_STEPS, STEPS_PER_BAR, True)
-    notes: list[dict] = []
-    for n in _list(p.get("notes")):
-        if len(notes) >= MAX_NOTES:
-            break
+    notes: dict[tuple, dict] = {}  # one note per step and pitch: a repeat replaces it (in its place)
+    for n in _list(p.get("notes"))[:MAX_NOTES * 8]:
         s = n.get("s") if isinstance(n, dict) else None
         if isinstance(s, bool) or not isinstance(s, (int, float)) or not math.isfinite(s) or not 0 <= s < steps:
             continue  # a note we can't place in this pattern
-        notes.append({"s": int(s), "p": _num(n.get("p"), 0, top, 0, True), "l": _num(n.get("l"), 1, steps, 1, True),
-                      "v": _num(n.get("v"), 0, 1, 0.8)})
-    return {"steps": steps, "notes": notes}
+        note = {"s": int(s), "p": _num(n.get("p"), 0, top, 0, True), "l": _num(n.get("l"), 1, steps, 1, True),
+                "v": _num(n.get("v"), 0, 1, 0.8)}
+        if len(notes) < MAX_NOTES or (note["s"], note["p"]) in notes:
+            notes[note["s"], note["p"]] = note
+    return {"steps": steps, "notes": list(notes.values())}
 
 
 def _finite(v) -> bool:

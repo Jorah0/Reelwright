@@ -149,14 +149,16 @@ def safe_zones(clip: dict, W: int, H: int) -> list[dict]:
 
 
 def lint(clip: dict, export_path: Path, platform: str | None = None, account: dict | None = None,
-         body: list | None = None) -> list[dict]:
+         body: list | None = None, has_audio: bool | None = None) -> list[dict]:
     """Every issue of a finished render; platform = only the issues that matter there (plus the general ones). body =
     where the clip sits between its intro/outro: picture and sound are checked there (a still or silent card is meant),
-    length and size over the whole file that is posted."""
+    length and size over the whole file that is posted. has_audio = the clip's own, before the join (a clip without
+    sound gets a silent track there: its silence isn't a missing hook)."""
     path = Path(export_path)
     m = media.probe(path)
     norm = bool({**media.DEFAULT_EDIT, **(clip.get("edit") or {})}["loudnorm"])
-    issues = signal_issues(measure(path, m["has_audio"], body), body[1] - body[0] if body else m["duration"], m["has_audio"], norm)
+    sound = m["has_audio"] and has_audio is not False
+    issues = signal_issues(measure(path, sound, body), body[1] - body[0] if body else m["duration"], sound, norm)
     issues += limits(m["duration"], path.stat().st_size, m["height"] > m["width"], account)
     issues += safe_zones(clip, m["width"], m["height"])
     from . import assets

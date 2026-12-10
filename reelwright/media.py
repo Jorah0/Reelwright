@@ -784,6 +784,15 @@ def remap(t: float, keeps: list[tuple[float, float]]) -> float:
     return acc
 
 
+def unmap(o: float, keeps: list[tuple[float, float]]) -> float:
+    """remap's inverse: time in the jump-cut output -> source time (past the end: the last kept frame)."""
+    for a, b in keeps:
+        if o <= b - a:
+            return a + o
+        o -= b - a
+    return keeps[-1][1]
+
+
 def _atempo(speed: float) -> list[str]:
     out = []
     while speed > 2.0:
@@ -1112,7 +1121,9 @@ def _ass_time(t: float) -> str:
 
 
 def _ass_text(s: str) -> str:
-    return s.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
+    """Text shown as typed: libass reads \\{ \\} as braces, and a word joiner after a backslash stops \\N, \\h… from
+    being codes (checked on the bundled LGPL ffmpeg 8.1)."""
+    return s.replace("\\", "\\\u2060").replace("{", "\\{").replace("}", "\\}").replace("\n", " ")
 
 
 def _ass_color(hex_rgb: str) -> str:
@@ -1974,9 +1985,45 @@ def render(src: Path, out: Path, start: float, end: float, edit: dict, meta: dic
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _streams(f: Path) -> list:
+    """What must be equal for files to join without re-encoding: each stream's codec, profile, size, pixel format,
+    rate, time base, audio format and codec headers (extradata)."""
+    return json.loads(_run([FFPROBE, "-v", "error", "-show_data_hash", "sha256", "-show_entries",
+                            "stream=codec_type,codec_name,profile,width,height,pix_fmt,r_frame_rate,time_base,sample_rate,"
+                            "channels,extradata_hash", "-of", "json", str(f)]).stdout).get("streams") or []
+
+
+def _concat_copy(files: list[Path], out: Path, size: tuple[int, int], fps: float) -> bool:
+    """Join files whose streams all match (and are already at size and fps) by copying them: no re-encode. False = they
+    don't match, or the copy failed: nothing written, the caller re-encodes."""
+    try:  # ponytail: any probe it can't judge (no frame rate, odd JSON) means re-encode: the copy is only a shortcut
+        sigs = [_streams(f) for f in files]
+        v = next((s for s in sigs[0] if s.get("codec_type") == "video"), {})
+        num, _, den = str(v.get("r_frame_rate") or "0/1").partition("/")
+        if (any(s != sigs[0] for s in sigs) or len(sigs[0]) != 2 or not any(s.get("codec_type") == "audio" for s in sigs[0])
+                or (v.get("width"), v.get("height")) != tuple(size) or abs(float(num) / float(den or 1) - fps) > 0.01):
+            return False
+    except Exception:
+        return False
+    lst, tmp = out.with_name(f".concat_{out.stem}.txt"), out.with_name(f".concat_{out.stem}.mp4")
+    try:
+        lst.write_text("".join("file '" + f.resolve().as_posix().replace("'", "'\\''") + "'\n" for f in files), "utf-8")
+        _run([FFMPEG, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-movflags", "+faststart", str(tmp)])
+        os.replace(tmp, out)
+        return True
+    except (RuntimeError, OSError):
+        return False
+    finally:
+        lst.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+
 def concat(files: list[Path], out: Path, size: tuple[int, int], progress=None, fps: float = 30, spans: list | None = None) -> None:
     """Montage / intro + clip + outro: join rendered files (normalised to one size and fps; files without sound get a
-    silent track). spans[i] = [a, b] keeps only that part of file i (a montage part without its intro/outro)."""
+    silent track). spans[i] = [a, b] keeps only that part of file i (a montage part without its intro/outro). Files
+    that already match (_concat_copy) are joined without re-encoding."""
+    if not spans and _concat_copy(files, out, size, fps):
+        return
     W, H = size
     args, parts, total, idx = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error"], [], 0.0, 0
     for i, f in enumerate(files):
